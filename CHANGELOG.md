@@ -3,6 +3,25 @@
 本文件记录所有版本变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.1] - 2026-12-09
+
+### 修复（v0.8.0 推送后 CI 三项失败：自扫门禁与文档计数）
+
+- **CI 自扫走显式可信通道**：0.8.0 起自动发现的 `.provemark.toml` 不再可信，而 workflow 的
+  两条自扫命令没有指定可信配置，导致仓库自身的 exclude/ignore 整体失效——`scan` job 与
+  `test · py3.11` 的 Self scan 被对抗靶材的假凭据打穿（致命 6 / 高危 27）。
+  `provemark.yml` 两条命令现在显式传 `--config .provemark.toml`（操作者意图，可信通道）。
+- **对抗靶材纳入排除**：`.provemark.toml` 的 `exclude` 增加 `tests/adversarial/fixtures/**`
+  ——该目录整体是刻意种入的假凭据/坏清单样本（SEC-003 / MAN-001 的验证对象），由
+  `tests/adversarial/` 的矩阵测试直接调用扫描器验证，不参与本仓库门禁。
+- **规则计数纠偏（audit-skill 抓到并修复了它自己文档里的漂移）**：扫描器实际实现
+  **131 条规则**（`len(catalog())` 实测），文档中遗留的「118 条」为 0.7.x 时代数字——
+  更新 `SKILL.md`、`references/rules.md`、插件 README、中英 README、`docs/assets/architecture.svg`
+  共 9 处；CHANGELOG 中的历史叙述引文保留。
+  `test · py3.12` 的 Plugin checks 正是被 `audit-skill.mjs` 拦下——这道新门禁首次上线即生效。
+- 扫描器检测逻辑**无行为变更**；版本号统一 `0.8.0 → 0.8.1`（pyproject / `__version__` / 插件
+  package.json / vendored 副本经 `sync-vendor` 同步）。
+
 ## [0.8.0] - 2026-12-09
 
 ### 安全修复（信任边界、扫描完整性与输出净化）

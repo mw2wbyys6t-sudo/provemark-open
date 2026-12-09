@@ -41,7 +41,7 @@ import { GUARDRAILS, SECTION_NAME, CONTEXT_NAME, stateText, toolText, progressTe
 import { runProvemark, parseScanJson } from './python.js';
 
 export const name = 'provemark-guard';
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 // Re-exported for the Host: the plugin page reads this schema to render the
 // capability's configuration. Undefined when schemastery is unreachable, which
 // the Host treats the same as "no schema" (config stays patch-only).
