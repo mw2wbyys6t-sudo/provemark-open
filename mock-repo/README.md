@@ -12,14 +12,14 @@
 ```bash
 cd ..                        # 回到 Provemark 源码目录
 python -m pip install -e .
-provemark --version          # 输出 provemark 0.4.0
+provemark --version          # 输出 provemark 0.8.0
 ```
 
 **方式二：不安装，直接跑源码（之后用 `python -m provemark`）**
 
 ```bash
 export PYTHONPATH=$(cd .. && pwd)   # 指向 Provemark 源码目录
-python -m provemark --version       # 输出 provemark 0.4.0
+python -m provemark --version       # 输出 provemark 0.8.0
 # Windows PowerShell：$env:PYTHONPATH = (Resolve-Path ..).Path
 ```
 
@@ -42,14 +42,14 @@ provemark notices . --print
 
 ## 真实运行记录
 
-下面是本仓库实测输出（Provemark 0.4.0，Linux）。命令可照抄；头部路径随 checkout 位置变化，
+下面是本仓库实测输出（Provemark 0.8.0，Linux）。命令可照抄；头部路径随 checkout 位置变化，
 长列表用 `…` 省略，颜色控制符已去掉，其余文字未改。
 
 ### 1. 离线扫描
 
 ```console
 $ provemark scan . --offline
-  Provemark v0.4.0   /workspace/mock-repo
+  Provemark v0.8.0   /workspace/mock-repo
   ────────────────────────────────────────────────────────────────────────────
   分数 9 / 100   等级 F  (数据不完整)
   15 个文件 · 5 个依赖 · 0.0s · 离线

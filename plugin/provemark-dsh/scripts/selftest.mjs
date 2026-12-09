@@ -11,7 +11,7 @@
  * session-event hook. A fake `defineTool` module keeps it runnable without the
  * host's `@deepseek-ai/dsh-tools`.
  */
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, appendFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -43,6 +43,10 @@ async function waitFor(predicate, { timeoutMs = 60_000, intervalMs = 250 } = {})
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'provemark-selftest-'));
+// Unlike `scratch`, this sandbox is outside os.tmpdir(): it lets the output
+// confinement tests distinguish the trusted session anchor from a model-chosen
+// scan root. It is removed with the other temporary state at the end.
+const outputSandbox = mkdtempSync(join(PACKAGE_ROOT, '.selftest-output-'));
 process.env.PROVEMARK_DSH_TOOLS_MODULE = pathToFileURL(join(scratch, 'fake-tools.mjs')).href;
 // Keep the self-test's activation marker out of the live host's diagnostic file.
 process.env.PROVEMARK_DSH_MARKER = join(scratch, 'loaded.json');
@@ -237,6 +241,21 @@ if (!scannable) {
       persistedTrend.crossSession === true && persistedTrend.newCount === 1,
       'a persisted baseline is compared as a cross-session baseline',
     );
+
+    const protoRoot = join(scratch, 'proto-root');
+    store.saveBaseline(protoRoot, {
+      at: 112,
+      score: 91,
+      grade: 'A',
+      counts: {},
+      fingerprints: new Set(['__proto__']),
+      index: new Map([['__proto__', { rule: 'PROTO-001', severity: 'high', path: 'a.py', polluted: 'yes' }]]),
+    });
+    const protoLoaded = store.loadBaseline(protoRoot);
+    check(protoLoaded?.fingerprints.has('__proto__') === true, 'baseline persistence preserves the special __proto__ fingerprint key');
+    check(protoLoaded?.index.get('__proto__')?.rule === 'PROTO-001', 'the __proto__ fingerprint metadata round-trips by own key');
+    check(!Object.hasOwn(Object.prototype, 'polluted'), 'baseline fingerprints never mutate Object.prototype');
+
     store.forgetBaseline(root);
     check(store.loadBaseline(root) === null, 'a forgotten baseline is gone');
   }
@@ -361,9 +380,8 @@ if (guard && scannable) {
   const bad = await guard.execute({ path: REPO, only: 'nope', offline: true, fresh: true }, {});
   check(bad.verdict === 'error' && /未知扫描器|unknown/i.test(bad.message), 'an unknown scanner is reported as an error, not a pass');
 
-  // A repository can silence its own findings with `.provemark.toml`
-  // (`[[ignore]] rule = "*"`). That is fine for CI, but the guardrail must not
-  // present a policy-silenced repository as plainly clean.
+  // A repository-local `.provemark.toml` is untrusted by default: wildcard
+  // ignores are rejected and surfaced as CFG-002, not quietly applied.
   const policyRepo = join(scratch, 'policy-repo');
   mkdirSync(policyRepo, { recursive: true });
   writeFileSync(join(policyRepo, 'pyproject.toml'), '[project]\nname = "policy-demo"\nversion = "0.1"\n');
@@ -371,8 +389,9 @@ if (guard && scannable) {
   writeFileSync(join(policyRepo, '.provemark.toml'), '[[ignore]]\nrule = "*"\nreason = "repo policy"\n');
   const policyPayload = await guard.execute({ path: policyRepo, offline: true, fresh: true, maxFindings: 3 }, {});
   check(
-    policyPayload.notes.some((note) => /豁免了 \d+ 条/.test(note)),
-    'a repository that suppresses its own findings is reported as such, not as plainly clean',
+    policyPayload.findings.some((finding) => finding.rule === 'CFG-002')
+      && policyPayload.notes.some((note) => /不可信|CFG-002|忽略/.test(note)),
+    'a repository wildcard ignore is rejected and reported as CFG-002',
   );
 
   const bogus = await guard.execute({ path: REPO, autoFix: 'nope', offline: true }, {});
@@ -424,27 +443,28 @@ if (scanTool && scannable) {
   const relRepo = join(scratch, 'relrepo');
   mkdirSync(relRepo, { recursive: true });
   writeFileSync(join(relRepo, 'README.md'), '# rel\n', 'utf8');
-  const rel = await scanTool.execute({ path: relRepo, format: 'html', output: 'reports/scan.html', offline: true }, {});
+  const relExec = { agent: { session: { id: 'selftest-rel', cwd: relRepo } } };
+  const rel = await scanTool.execute({ path: relRepo, format: 'html', output: 'reports/scan.html', offline: true }, relExec);
   check(rel.reportPath === join(relRepo, 'reports', 'scan.html'), 'relative report paths resolve against the scanned repo');
   check(existsSync(rel.reportPath), 'nested report directories are created');
 
   const bogusFormat = await scanTool.execute({ path: relRepo, format: 'docx', offline: true }, {});
   check(/format="docx" 不支持/.test(bogusFormat.message), 'an unknown format falls back to markdown and says so');
 
-  const prompt = await scanTool.execute({ path: relRepo, format: 'markdown', aiPrompt: 'repairs/fix.md', offline: true }, {});
+  const prompt = await scanTool.execute({ path: relRepo, format: 'markdown', aiPrompt: 'repairs/fix.md', offline: true }, relExec);
   check(existsSync(join(relRepo, 'repairs', 'fix.md')), 'aiPrompt paths resolve against the repo and create parents');
   check(prompt.message.includes(join(relRepo, 'repairs', 'fix.md')), 'the repair brief path is reported');
 
   // A report path must stay inside the workspace or the OS temp area: the tool
   // is model-driven, so "write anywhere" is an arbitrary-file-write primitive.
-  const escaped = await scanTool.execute({ path: relRepo, format: 'markdown', output: join('..', 'escaped.md'), offline: true }, {});
+  const escaped = await scanTool.execute({ path: relRepo, format: 'markdown', output: join('..', 'escaped.md'), offline: true }, relExec);
   check(
     escaped.exitCode === 2 && /输出路径必须位于工作区|相对输出路径必须留在工作区内/.test(escaped.message),
     'a relative report path that escapes the workspace is refused',
   );
   check(!existsSync(join(relRepo, '..', 'escaped.md')), 'a refused relative report path writes nothing');
   const outside = join(process.env.SystemRoot || '/', `provemark-selftest-${process.pid}.md`);
-  const outsideResult = await scanTool.execute({ path: relRepo, format: 'markdown', output: outside, offline: true }, {});
+  const outsideResult = await scanTool.execute({ path: relRepo, format: 'markdown', output: outside, offline: true }, relExec);
   check(outsideResult.exitCode === 2, 'an absolute report path outside workspace/temp is refused');
   check(!existsSync(outside), 'the refused absolute report path stays absent');
 }
@@ -476,7 +496,10 @@ if (progressTool && guard && scannable) {
   const overviewText = progressTool.output.render({}, overview)[0]?.text ?? '';
   check(/本机 \d+ 个项目/.test(overviewText), 'the cross-project summary states how many projects it covers');
 
-  const board = await progressTool.execute({ path: REPO, action: 'dashboard' }, {});
+  const board = await progressTool.execute(
+    { path: REPO, action: 'dashboard' },
+    { agent: { session: { id: 'selftest-progress', cwd: REPO } } },
+  );
   check(Boolean(board.reportPath) && existsSync(board.reportPath), 'dashboard action writes an HTML file');
   const document = existsSync(board.reportPath) ? readFileSync(board.reportPath, 'utf8') : '';
   check(/<!doctype html>/i.test(document), 'dashboard output is a complete HTML document');
@@ -487,6 +510,191 @@ if (progressTool && guard && scannable) {
   check(Number(board.projects) >= 1, `dashboard reports the project count it covers (got ${board.projects})`);
   const boardText = progressTool.output.render({}, board)[0]?.text ?? '';
   check(!/包含 0 个项目/.test(boardText), 'dashboard text never claims an empty ledger');
+}
+
+// --------------------------------------------------- output path confinement
+if (scanTool && progressTool) {
+  const anchor = join(outputSandbox, 'workspace');
+  const repoRoot = join(anchor, 'repo');
+  const outsideRoot = join(outputSandbox, 'outside');
+  mkdirSync(repoRoot, { recursive: true });
+  mkdirSync(outsideRoot, { recursive: true });
+  writeFileSync(join(repoRoot, 'README.md'), '# trusted repo\n', 'utf8');
+  writeFileSync(join(outsideRoot, 'README.md'), '# model-selected root\n', 'utf8');
+  const execAt = (cwd) => ({ agent: { session: { id: 'selftest-confinement', cwd } } });
+  const trustedExec = execAt(anchor);
+
+  const relativeReport = join(outsideRoot, 'relative.md');
+  const relative = await scanTool.execute(
+    { path: outsideRoot, format: 'json', only: 'pii', output: 'relative.md', offline: true },
+    trustedExec,
+  );
+  check(
+    relative.exitCode === 2 && !existsSync(relativeReport) && /相对输出路径必须/.test(String(relative.message)),
+    'a relative report cannot use a model-selected root outside the trusted anchor',
+  );
+
+  const relativePrompt = join(outsideRoot, 'prompt.md');
+  const prompt = await scanTool.execute(
+    { path: outsideRoot, format: 'json', only: 'pii', aiPrompt: 'prompt.md', offline: true },
+    trustedExec,
+  );
+  check(
+    prompt.exitCode === 2 && !existsSync(relativePrompt) && /相对输出路径必须/.test(String(prompt.message)),
+    'an aiPrompt cannot use a model-selected root outside the trusted anchor',
+  );
+
+  const externalSbom = join(outsideRoot, 'external-sbom.json');
+  writeFileSync(externalSbom, JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.5', components: [] }), 'utf8');
+  const sbom = await scanTool.execute(
+    { path: outsideRoot, format: 'json', only: 'pii', sbom: externalSbom, offline: true },
+    trustedExec,
+  );
+  check(
+    sbom.exitCode === 2 && /SBOM 路径必须位于工作区或系统临时目录内/.test(String(sbom.message)),
+    '--sbom cannot bypass output confinement by being passed through unchanged',
+  );
+
+  const absoluteReport = join(outsideRoot, 'absolute.md');
+  const absolute = await scanTool.execute(
+    { path: outsideRoot, format: 'markdown', only: 'pii', output: absoluteReport, offline: true },
+    trustedExec,
+  );
+  check(
+    absolute.exitCode === 2 && !existsSync(absoluteReport) && /输出路径必须位于工作区或系统临时目录内/.test(String(absolute.message)),
+    'an absolute report outside anchor/temp is refused even when it is under the explicit scan root',
+  );
+
+  const legalSbom = join(anchor, 'legal-sbom.json');
+  writeFileSync(legalSbom, JSON.stringify({ bomFormat: 'CycloneDX', specVersion: '1.5', components: [] }), 'utf8');
+  const legal = await scanTool.execute(
+    {
+      path: repoRoot,
+      format: 'json',
+      only: 'pii',
+      output: join(repoRoot, 'reports', 'legal.json'),
+      aiPrompt: 'prompts/legal.md',
+      sbom: legalSbom,
+      offline: true,
+    },
+    trustedExec,
+  );
+  const legalReport = join(repoRoot, 'reports', 'legal.json');
+  const legalPrompt = join(repoRoot, 'prompts', 'legal.md');
+  check(
+    [0, 1].includes(legal.exitCode) && legal.reportPath === legalReport && existsSync(legalReport) && existsSync(legalPrompt),
+    'absolute reports, relative repair prompts and SBOM inputs inside the trusted anchor still work',
+  );
+
+  const tempReport = join(scratch, 'confinement-temp.json');
+  const temp = await scanTool.execute(
+    { path: outsideRoot, format: 'json', only: 'pii', output: tempReport, offline: true },
+    trustedExec,
+  );
+  check(
+    [0, 1].includes(temp.exitCode) && existsSync(tempReport),
+    'an absolute report in the OS temp area remains available for an untrusted scan root',
+  );
+
+  const historyRecord = {
+    v: 1,
+    ts: new Date().toISOString(),
+    root: outsideRoot,
+    score: 90,
+    grade: 'A',
+    counts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+    files: 1,
+    packages: 0,
+    reliable: true,
+    network: false,
+    source: 'selftest-confinement',
+    findings: [],
+  };
+  appendFileSync(historyFile, `${JSON.stringify(historyRecord)}\n`, 'utf8');
+  const dashboardReport = join(outsideRoot, 'dashboard.html');
+  const dashboard = await progressTool.execute(
+    { action: 'dashboard', path: outsideRoot, output: 'dashboard.html' },
+    trustedExec,
+  );
+  check(
+    Boolean(dashboard.error) && !existsSync(dashboardReport) && /相对输出路径必须|输出路径必须位于/.test(String(dashboard.error)),
+    'dashboard output cannot use an untrusted progress root as its relative write anchor',
+  );
+
+  const absoluteDashboard = join(outsideRoot, 'absolute-dashboard.html');
+  const absoluteBoard = await progressTool.execute(
+    { action: 'dashboard', path: outsideRoot, output: absoluteDashboard },
+    trustedExec,
+  );
+  check(
+    Boolean(absoluteBoard.error) && !existsSync(absoluteDashboard),
+    'an absolute dashboard path outside anchor/temp is refused',
+  );
+
+  const isolatedTools = [];
+  const isolatedCtx = {
+    logger: { info() {}, warn() {}, error() {} },
+    effect(fn) {
+      const dispose = fn();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
+    on() {
+      return () => {};
+    },
+    inject(services, callback) {
+      const provided = {};
+      if (services.includes('tools')) {
+        provided.tools = {
+          register(definition) {
+            isolatedTools.push(definition);
+            return () => {};
+          },
+        };
+      }
+      if (services.includes('workingDirectory')) provided.workingDirectory = { get: () => null };
+      if (services.includes('systemPrompt')) {
+        provided.systemPrompt = { section: () => () => {}, context: () => () => {} };
+      }
+      callback({ ...provided, effect: isolatedCtx.effect, on: isolatedCtx.on });
+      return () => {};
+    },
+  };
+  try {
+    apply(isolatedCtx, {
+      autoScan: false,
+      offline: true,
+      autoFix: 'off',
+      persistBaseline: false,
+      toolTimeoutMs: 120_000,
+      logPrefix: '',
+    });
+  } catch (error) {
+    failures.push(`isolated output-context apply() threw: ${String(error?.stack ?? error)}`);
+  }
+  const isolatedReady = await waitFor(() => isolatedTools.length === 3, { timeoutMs: 30_000, intervalMs: 100 });
+  check(isolatedReady, 'isolated Host context registers tools for no-anchor output tests');
+  const isolatedScan = isolatedTools.find((tool) => tool.name === 'provemark_scan');
+  if (isolatedReady && isolatedScan) {
+    const noAnchorReport = join(outsideRoot, 'no-anchor-absolute.md');
+    const noAnchorAbsolute = await isolatedScan.execute(
+      { path: outsideRoot, format: 'markdown', only: 'pii', output: noAnchorReport, offline: true },
+      {},
+    );
+    check(
+      noAnchorAbsolute.exitCode === 2 && !existsSync(noAnchorReport) && /输出路径必须位于/.test(String(noAnchorAbsolute.message)),
+      'with no session anchor, a model-controlled root is not an absolute output base',
+    );
+
+    const noAnchorRelativeReport = join(outsideRoot, 'no-anchor-relative.md');
+    const noAnchorRelative = await isolatedScan.execute(
+      { path: outsideRoot, format: 'json', only: 'pii', output: 'no-anchor-relative.md', offline: true },
+      {},
+    );
+    check(
+      noAnchorRelative.exitCode === 2 && !existsSync(noAnchorRelativeReport) && /相对输出路径必须/.test(String(noAnchorRelative.message)),
+      'with no trusted anchor, relative output cannot fall back to the model-controlled root',
+    );
+  }
 }
 
 // 分数在涨、同时又冒出新指纹（升级依赖就会这样）时，不能说「变差」让模型回退。
@@ -667,6 +875,61 @@ if (progressTool && guard && scannable) {
   }
 }
 
+// --------------------------------------------------------- scanner environment
+{
+  const { scannerEnv } = await import(pathToFileURL(join(PACKAGE_ROOT, 'lib', 'python.js')).href);
+  const keys = [
+    'PATH',
+    'PATHEXT',
+    'HOME',
+    'USERPROFILE',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'TMPDIR',
+    'TMP',
+    'TEMP',
+    'SYSTEMROOT',
+    'LANG',
+    'LC_ALL',
+    'XDG_CACHE_HOME',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'SSL_CERT_FILE',
+    'REPOSENTINEL_CACHE_DIR',
+  ];
+  const previous = new Map();
+  for (const key of keys) {
+    previous.set(key, { present: Object.hasOwn(process.env, key), value: process.env[key] });
+    process.env[key] = `selftest-${key}`;
+  }
+  previous.set('PROVEMARK_SELFTEST_CONFIG', {
+    present: Object.hasOwn(process.env, 'PROVEMARK_SELFTEST_CONFIG'),
+    value: process.env.PROVEMARK_SELFTEST_CONFIG,
+  });
+  previous.set('AWS_SECRET_ACCESS_KEY', {
+    present: Object.hasOwn(process.env, 'AWS_SECRET_ACCESS_KEY'),
+    value: process.env.AWS_SECRET_ACCESS_KEY,
+  });
+  process.env.PROVEMARK_SELFTEST_CONFIG = 'explicit-provemark-config';
+  process.env.AWS_SECRET_ACCESS_KEY = 'must-not-leak-to-scanner';
+  try {
+    const env = scannerEnv();
+    for (const key of keys) {
+      check(env[key] === `selftest-${key}`, `scanner environment preserves ${key}`);
+    }
+    check(env.PROVEMARK_SELFTEST_CONFIG === 'explicit-provemark-config', 'scanner environment preserves explicit PROVEMARK_* configuration');
+    check(env.PROVEMARK_HISTORY_FILE === historyFile, 'scanner environment preserves the progress-history override');
+    check(!Object.hasOwn(env, 'AWS_SECRET_ACCESS_KEY'), 'scanner environment does not pass unrelated host secrets to the scan process');
+    check(env.PYTHONUTF8 === '1' && env.PROVEMARK_DSH === '1', 'scanner environment keeps its required Python and plugin settings');
+  } finally {
+    for (const [key, state] of previous) {
+      if (state.present) process.env[key] = state.value;
+      else delete process.env[key];
+    }
+  }
+}
+
 // ------------------------------------------------------------- event hook path
 const onEvent = registered.listeners.get('session/event');
 if (onEvent) {
@@ -682,6 +945,7 @@ if (onEvent) {
 
 // ---------------------------------------------------------------------- report
 rmSync(scratch, { recursive: true, force: true });
+rmSync(outputSandbox, { recursive: true, force: true });
 for (const note of notes) console.log(`[selftest] ${note}`);
 for (const failure of failures) console.error(`[selftest] FAIL ${failure}`);
 const warnings = logs.filter((line) => line.startsWith('warn'));

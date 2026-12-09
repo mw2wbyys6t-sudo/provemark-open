@@ -31,7 +31,7 @@ function keyOf(root) {
 
 function readStore() {
   const file = baselineFile();
-  if (!existsSync(file)) return { version: 1, roots: {} };
+  if (!existsSync(file)) return { version: 1, roots: Object.create(null) };
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));
     if (parsed && typeof parsed === 'object' && parsed.roots && typeof parsed.roots === 'object') {
@@ -40,7 +40,7 @@ function readStore() {
   } catch {
     /* a corrupt cache must never break scanning: start fresh */
   }
-  return { version: 1, roots: {} };
+  return { version: 1, roots: Object.create(null) };
 }
 
 function writeStore(store) {
@@ -59,7 +59,9 @@ function writeStore(store) {
 /** Load the persisted baseline for a root, shaped like scan.createBaseline(). */
 export function loadBaseline(root) {
   const store = readStore();
-  const entry = store.roots[keyOf(root)];
+  const key = keyOf(root);
+  if (!Object.hasOwn(store.roots, key)) return null;
+  const entry = store.roots[key];
   if (!entry || entry.root !== root) return null;
   const index = new Map();
   for (const [fingerprint, info] of Object.entries(entry.fingerprints ?? {})) {
@@ -79,7 +81,7 @@ export function loadBaseline(root) {
 /** Persist the current baseline for a root (best effort, bounded). */
 export function saveBaseline(root, baseline) {
   const store = readStore();
-  const fingerprints = {};
+  const fingerprints = Object.create(null);
   let count = 0;
   for (const fingerprint of baseline.fingerprints ?? []) {
     if (count >= MAX_FINGERPRINTS) break;
@@ -92,7 +94,8 @@ export function saveBaseline(root, baseline) {
     count += 1;
   }
   store.version = 1;
-  store.roots[keyOf(root)] = {
+  const key = keyOf(root);
+  store.roots[key] = {
     root: String(root),
     at: Number(baseline.at ?? Date.now()),
     score: typeof baseline.score === 'number' ? baseline.score : null,
@@ -101,13 +104,14 @@ export function saveBaseline(root, baseline) {
     fingerprints,
   };
   const entries = Object.entries(store.roots).sort((a, b) => Number(b[1].at ?? 0) - Number(a[1].at ?? 0));
-  store.roots = Object.fromEntries(entries.slice(0, MAX_ROOTS));
+  store.roots = Object.assign(Object.create(null), Object.fromEntries(entries.slice(0, MAX_ROOTS)));
   return writeStore(store);
 }
 
 /** Remove one root's baseline (used by tests and by "start over"). */
 export function forgetBaseline(root) {
   const store = readStore();
-  delete store.roots[keyOf(root)];
+  const key = keyOf(root);
+  if (Object.hasOwn(store.roots, key)) delete store.roots[key];
   return writeStore(store);
 }

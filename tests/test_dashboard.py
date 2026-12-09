@@ -47,8 +47,10 @@ class DashboardTests(unittest.TestCase):
             event("/repo/b", "2026-01-02T00:00:00Z", 70, {"critical": 2}, [fp("b1", "VUL-001", "critical")]),
         ]
         document = render_dashboard(self.report(records))
-        self.assertIn("/repo/a", document)
-        self.assertIn("/repo/b", document)
+        self.assertNotIn("/repo/a", document)
+        self.assertNotIn("/repo/b", document)
+        self.assertIn(">a</", document)
+        self.assertIn(">b</", document)
         self.assertIn("跨项目总览", document)
         self.assertIn("分数时间线", document)
         self.assertIn("<svg", document)

@@ -11,7 +11,7 @@ node "<PM>\bin\provemark.mjs" --pm-info
 同时可以单独确认扫描器本体可用：
 
 ```pwsh
-node "<PM>\bin\provemark.mjs" --version          # provemark 0.4.0
+node "<PM>\bin\provemark.mjs" --version          # provemark 0.8.0
 node "<PM>\bin\provemark.mjs" rules --category secrets | Select-Object -First 3
 ```
 

@@ -46,7 +46,7 @@ class DefaultExcludeTests(unittest.TestCase):
 
     def test_project_excludes_still_apply(self) -> None:
         write(self.root, ".provemark.toml", '[scan]\nexclude = ["src/app.py"]\n')
-        files, _ = collect_files(self.root, load_config(self.root))
+        files, _ = collect_files(self.root, load_config(self.root, trust_repo_config=True))
         self.assertNotIn("src/app.py", {info.rel for info in files})
 
 

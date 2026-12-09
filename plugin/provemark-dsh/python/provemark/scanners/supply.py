@@ -52,7 +52,12 @@ def _scan_typosquat(ctx: Context) -> list[Finding]:
         if not name or name.startswith("@") or "/" in name or ":" in name or ecosystem == "Go":
             continue
         malicious = KNOWN_MALICIOUS.get(ecosystem, set())
-        if name in malicious:
+        normalized_name = name.lower()
+        normalized_malicious = {str(item).lower() for item in malicious}
+        if ecosystem == "PyPI":
+            normalized_name = re.sub(r"[-_.]+", "-", normalized_name)
+            normalized_malicious = {re.sub(r"[-_.]+", "-", item) for item in normalized_malicious}
+        if normalized_name in normalized_malicious:
             findings.append(
                 make_finding(
                     "SCP-003",
@@ -320,7 +325,7 @@ def _scan_git_deps(ctx: Context) -> list[Finding]:
         locator = package.locator or ""
         if not locator:
             continue
-        if locator.startswith(("url:git+", "url:http", "url:file", "file:")):
+        if locator.startswith(("url:git+", "url:http", "url:file", "file:", "link:")):
             findings.append(
                 make_finding(
                     "SCP-010",

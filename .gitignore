@@ -8,6 +8,8 @@
 !mock-repo/.env
 # 端到端演示同样需要一个「已入库的 .env」，其中全是假凭据
 !demo/orderdesk/.env
+# 对抗靶材：验证 .env 不再被整体跳过（SEC-003），里面是假凭据
+!tests/adversarial/fixtures/env-secret/.env
 
 # Python
 __pycache__/

@@ -10,10 +10,16 @@ enough to run on every pull request.
 """
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+
+from .report.markdown import cell as _markdown_cell
+from .report.markdown import code as _markdown_code
+from .models import portable_path
+from .rules.secrets import mask_sensitive
 
 SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
 SEVERITY_LABEL = {
@@ -97,6 +103,24 @@ def _sorted(findings: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     )
 
 
+def _sanitize_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return mask_sensitive(value)
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _sanitize_value(item) for key, item in value.items()}
+    return value
+
+
+def _sanitize_report(report: dict[str, Any]) -> dict[str, Any]:
+    sanitized = _sanitize_value(copy.deepcopy(report))
+    for finding in sanitized.get("findings", []):
+        if isinstance(finding, dict) and finding.get("path"):
+            finding["path"] = portable_path(str(finding["path"]))
+    return sanitized
+
+
 @dataclass
 class DiffResult:
     base_label: str
@@ -126,6 +150,8 @@ class DiffResult:
 
 def compare(base: dict[str, Any], head: dict[str, Any], *, base_label: str = "base", head_label: str = "head") -> DiffResult:
     """Diff two reports by fingerprint."""
+    base = _sanitize_report(base)
+    head = _sanitize_report(head)
     base_map: dict[str, dict[str, Any]] = {}
     for finding in base["findings"]:
         base_map.setdefault(_key(finding), finding)
@@ -197,10 +223,14 @@ def render_text(result: DiffResult) -> str:
 
 
 def _cell(value: Any, limit: int = 120) -> str:
-    text = " ".join(str(value).replace("|", "\\|").split())
+    text = _markdown_cell(mask_sensitive(str(value or "")))
     if len(text) > limit:
         text = text[: limit - 1] + "…"
     return text
+
+
+def _code(value: Any, limit: int = 120) -> str:
+    return _markdown_code(_cell(value, limit))
 
 
 def _location(finding: dict[str, Any]) -> str:
@@ -217,9 +247,9 @@ def _location(finding: dict[str, Any]) -> str:
 
 def _finding_row(finding: dict[str, Any]) -> str:
     return (
-        f"| `{_cell(finding.get('rule_id', ''), 20)}` "
+        f"| {_code(finding.get('rule_id', ''), 20)} "
         f"| {_cell(finding.get('title', ''), 60)} "
-        f"| `{_cell(_location(finding), 80)}` "
+        f"| {_code(_location(finding), 80)} "
         f"| {_cell(finding.get('remediation', ''), 160)} |"
     )
 
@@ -240,9 +270,9 @@ def render_markdown(result: DiffResult, *, max_items: int = 8) -> str:
         MARKDOWN_MARKER,
         "## 🛡️ Provemark 对比",
         "",
-        f"{headline} — `{result.base_label}` → `{result.head_label}`",
+        f"{headline} — {_code(result.base_label, 80)} → {_code(result.head_label, 80)}",
         "",
-        "| 级别 | " + result.base_label + " | " + result.head_label + " | 变化 |",
+        "| 级别 | " + _cell(result.base_label) + " | " + _cell(result.head_label) + " | 变化 |",
         "| --- | :---: | :---: | :---: |",
     ]
     for name in SEVERITY_ORDER:
@@ -270,7 +300,7 @@ def render_markdown(result: DiffResult, *, max_items: int = 8) -> str:
         lines.extend(["", f"### ✅ 修掉（{len(result.fixed)}）", "", "| 规则 | 问题 | 位置 |", "| --- | --- | --- |"])
         for finding in result.fixed[:max_items]:
             lines.append(
-                f"| `{_cell(finding.get('rule_id', ''), 20)}` | {_cell(finding.get('title', ''), 60)} | `{_cell(_location(finding), 80)}` |"
+                f"| {_code(finding.get('rule_id', ''), 20)} | {_cell(finding.get('title', ''), 60)} | {_code(_location(finding), 80)} |"
             )
         if len(result.fixed) > max_items:
             lines.append("")

@@ -12,7 +12,7 @@ node "<PM>\bin\provemark.mjs" scan . -f json -o "$env:TEMP\provemark\last.json"
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
 | `tool` | string | 恒为 `"provemark"` |
-| `version` | string | 扫描器版本，如 `"0.4.0"` |
+| `version` | string | 扫描器版本，如 `"0.8.0"` |
 | `root` | string | 被扫描仓库的绝对路径 |
 | `scanned_at` | string | ISO8601 带时区，如 `"2026-10-28T23:57:02+08:00"` |
 | `score` | object | 见下 |
@@ -78,7 +78,7 @@ node "<PM>\bin\provemark.mjs" scan . -f json -o "$env:TEMP\provemark\last.json"
 ```json
 {
   "tool": "provemark",
-  "version": "0.4.0",
+  "version": "0.8.0",
   "root": "F:\\扫描神器",
   "scanned_at": "2026-10-28T23:57:02+08:00",
   "score": {

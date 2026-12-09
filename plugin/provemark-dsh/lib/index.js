@@ -17,8 +17,8 @@
  * "no guardrail", never to a failed boot.
  */
 import { writeFileSync, mkdirSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Config, CONFIG_SCHEMA_STATUS } from './config-schema.js';
 import {
@@ -722,7 +722,7 @@ export function apply(ctx, rawConfig) {
   function realpathish(target) {
     let head = resolve(target);
     const rest = [];
-    for (let depth = 0; depth < 64; depth += 1) {
+    for (;;) {
       try {
         const real = realpathSync(head);
         return rest.length > 0 ? join(real, ...rest.slice().reverse()) : real;
@@ -733,7 +733,6 @@ export function apply(ctx, rawConfig) {
         head = parent;
       }
     }
-    return resolve(target);
   }
 
   /**
@@ -743,22 +742,26 @@ export function apply(ctx, rawConfig) {
    * anchor is the session workspace; the OS temp area is the one deliberate
    * exception so a report can be produced without polluting the repository.
    */
-  function outputBases(root, anchor) {
+  function outputBases(anchor, tempBase = tmpdir()) {
     const bases = [];
-    if (anchor) bases.push(anchor);
-    bases.push(tmpdir());
-    // Host-less contexts (the offline self-test) have no session workspace; the
-    // scanned root is the only reasonable anchor left, and no model steers it.
-    if (bases.length === 1) bases.push(root);
-    return bases;
+    if (anchor) bases.push(resolve(anchor));
+    if (tempBase) bases.push(resolve(tempBase));
+    return [...new Set(bases)];
   }
 
   function isInside(base, target) {
+    if (!base) return false;
     const realBase = realpathish(base);
     const realTarget = realpathish(target);
     if (realTarget === realBase) return true;
     const rel = relative(realBase, realTarget);
-    return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+    return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+  }
+
+  function expandHomePath(value) {
+    if (value === '~') return homedir();
+    if (value.startsWith('~/') || value.startsWith('~\\')) return join(homedir(), value.slice(2));
+    return value;
   }
 
   /**
@@ -770,18 +773,26 @@ export function apply(ctx, rawConfig) {
    * directory, a startup folder — is refused: `path` is model-supplied, so
    * anchoring writes to it would make "scan C:\Users\me\.dsh" a write primitive.
    */
-  function scopedOutputPath(requested, { root, anchor }) {
-    const relativeRequest = !isAbsolute(requested);
-    const target = relativeRequest ? resolve(root, requested) : resolve(requested);
+  function scopedOutputPath(requested, { root, anchor, label = '输出路径' }) {
+    const expanded = expandHomePath(requested);
+    const relativeRequest = !isAbsolute(expanded);
+    let target = resolve(expanded);
     if (relativeRequest) {
-      return isInside(root, target)
-        ? { path: target, error: null }
-        : { path: null, error: `相对输出路径必须留在工作区内：${target}` };
+      if (!root || !anchor || !isInside(anchor, root)) {
+        return {
+          path: null,
+          error: `相对${label}必须以可信工作区内的扫描根为基准，或改用工作区/系统临时目录内的绝对路径：${requested}`,
+        };
+      }
+      target = resolve(root, expanded);
+      if (!isInside(root, target)) {
+        return { path: null, error: `相对${label}必须留在工作区内：${target}` };
+      }
     }
-    for (const base of outputBases(root, anchor)) {
+    for (const base of outputBases(anchor)) {
       if (isInside(base, target)) return { path: target, error: null };
     }
-    return { path: null, error: `输出路径必须位于工作区或系统临时目录内：${target}` };
+    return { path: null, error: `${label}必须位于工作区或系统临时目录内：${target}` };
   }
 
   function guardedRoot(args, exec) {
@@ -975,20 +986,26 @@ export function apply(ctx, rawConfig) {
     const format = ['json', 'html', 'markdown', 'sarif'].includes(requestedFormat) ? requestedFormat : 'markdown';
     const formatNote = requestedFormat && requestedFormat !== format ? `format="${requestedFormat}" 不支持，已用 markdown。` : '';
     const cliArgs = ['scan', root, '-f', format, '--no-color'];
+    // Relative report/repair/SBOM paths belong to the scanned repository only
+    // when that root is itself inside the trusted session workspace. The scan
+    // root is model-selectable through `path`, so it can never be the anchor by
+    // itself; absolute paths are checked against workspace + OS temp.
+    const anchor = settings.workspace || directoryOf(exec?.agent) || sessionRoot || lastRoot || null;
     if (args.offline) cliArgs.push('--offline');
     if (typeof args.only === 'string' && args.only.trim()) cliArgs.push('--only', args.only.trim());
     if (typeof args.skip === 'string' && args.skip.trim()) cliArgs.push('--skip', args.skip.trim());
     if (typeof args.failOn === 'string' && args.failOn.trim()) cliArgs.push('--fail-on', args.failOn.trim());
-    if (typeof args.sbom === 'string' && args.sbom.trim()) cliArgs.push('--sbom', args.sbom.trim());
+    if (typeof args.sbom === 'string' && args.sbom.trim()) {
+      const scoped = scopedOutputPath(args.sbom.trim(), { root, anchor, label: 'SBOM 路径' });
+      if (scoped.path === null) {
+        return { root, reportPath: '', exitCode: 2, verdict: 'error', score: 0, grade: '', message: scoped.error };
+      }
+      cliArgs.push('--sbom', scoped.path);
+    }
     if (args.verbose) cliArgs.push('--verbose');
 
     const { mkdirSync } = await import('node:fs');
     const { dirname } = await import('node:path');
-    // Relative report/repair paths belong to the scanned repository, not to the
-    // Host's process.cwd(): the model says "reports/scan.md" meaning the repo.
-    // scopedOutputPath() then holds the write to the session workspace/temp area
-    // — never to whatever directory the caller named as `path`.
-    const anchor = settings.workspace || directoryOf(exec?.agent) || sessionRoot || lastRoot || null;
 
     let reportPath = '';
     if (typeof args.output === 'string' && args.output.trim()) {
@@ -1121,9 +1138,10 @@ export function apply(ctx, rawConfig) {
 
     if (action === 'dashboard') {
       const anchor = settings.workspace || directoryOf(exec?.agent) || sessionRoot || lastRoot || null;
-      const base = all ? anchor || tmpdir() : root;
+      const outputAnchor = anchor || tmpdir();
+      const base = all || !anchor ? outputAnchor : root;
       const requested = typeof args.output === 'string' && args.output.trim() ? args.output.trim() : 'provemark-progress.html';
-      const scoped = scopedOutputPath(requested, { root: base, anchor });
+      const scoped = scopedOutputPath(requested, { root: base, anchor: outputAnchor });
       if (scoped.path === null) {
         return { action, root: root || scoped.error, reportPath: '', error: scoped.error, message: '' };
       }

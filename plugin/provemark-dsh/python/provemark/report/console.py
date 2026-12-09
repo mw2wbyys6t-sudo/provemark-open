@@ -6,6 +6,7 @@ import unicodedata
 
 from ..models import CATEGORIES, SEVERITIES, SEVERITY_LABEL, SEVERITY_RANK, Finding, Score, ScanResult
 from .. import ecosystems
+from ..rules.secrets import mask_sensitive
 
 WIDTH = 78
 SEVERITY_COLOR = {
@@ -79,8 +80,19 @@ def render(result: ScanResult, *, verbose: bool = False, color: bool | None = No
     color = use_color() if color is None else color
     lines: list[str] = []
     lines.append("")
-    lines.append(_c(f"  Provemark v{result.tool_version}", BOLD, color) + _c(f"   {result.root}", DIM, color))
+    lines.append(
+        _c(f"  Provemark v{result.tool_version}", BOLD, color)
+        + _c(f"   {mask_sensitive(result.root)}", DIM, color)
+    )
     lines.append("  " + "─" * (WIDTH - 2))
+    if result.scanner_failures:
+        failed = "、".join(
+            f"{item.get('scanner', '?')}({item.get('error_type', 'Error')})"
+            for item in result.scanner_failures
+        )
+        lines.append(_c(f"  ⚠ 扫描不完整：{failed}", "\033[93m", color))
+        lines.append(_c("    默认门禁按失败处理；只有显式 --allow-partial 才按已检出问题继续判定。", "\033[93m", color))
+        lines.append("")
     lines.append(_score_line(result, color))
 
     stats = result.stats

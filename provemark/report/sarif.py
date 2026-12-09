@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 from typing import Any
 
 from ..models import CATEGORIES, SEVERITY_LABEL, ScanResult
@@ -21,7 +22,7 @@ def _rules(result: ScanResult) -> list[dict[str, Any]]:
             continue
         seen[finding.rule_id] = {
             "id": finding.rule_id,
-            "name": finding.title.replace(" ", ""),
+            "name": finding.rule_id,
             "shortDescription": {"text": finding.title},
             "fullDescription": {"text": finding.message},
             "help": {
@@ -75,7 +76,10 @@ def _results(result: ScanResult) -> list[dict[str, Any]]:
             entry["locations"] = [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": finding.path, "uriBaseId": "%SRCROOT%"},
+                        "artifactLocation": {
+                            "uri": urllib.parse.quote(finding.path, safe="/"),
+                            "uriBaseId": "%SRCROOT%",
+                        },
                         **({"region": region} if region else {}),
                     }
                 }
@@ -99,11 +103,38 @@ def render(result: ScanResult) -> str:
                     }
                 },
                 "results": _results(result),
+                "invocations": (
+                    [
+                        {
+                            "executionSuccessful": False,
+                            "toolExecutionNotifications": [
+                                {
+                                    "level": "error",
+                                    "message": {
+                                        "text": (
+                                            f"扫描器 {item.get('scanner', '?')} 未完整执行："
+                                            f"{item.get('error_type', 'Error')}"
+                                        )
+                                    },
+                                    "properties": {
+                                        "scanner": item.get("scanner", ""),
+                                        "errorType": item.get("error_type", ""),
+                                    },
+                                }
+                                for item in result.scanner_failures
+                            ],
+                        }
+                    ]
+                    if result.scanner_failures
+                    else []
+                ),
                 "properties": {
                     "score": result.score.total if result.score else None,
                     "grade": result.score.grade if result.score else None,
                     "scannedAt": result.scanned_at,
-                    "root": result.root,
+                    "root": ".",
+                    "reliable": result.stats.reliable,
+                    "scannerFailures": result.scanner_failures,
                 },
             }
         ],

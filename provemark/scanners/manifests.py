@@ -46,6 +46,25 @@ def _rel(path: Path, root: Path) -> str:
     return ecosystems.rel_path(path, root)
 
 
+def record_parse_failure(
+    result: Any,
+    path: Path,
+    root: Path,
+    error_type: str = "ParseError",
+    detail: str = "",
+) -> None:
+    rel = _rel(path, root)
+    note = f"{rel} 解析失败（{error_type}），已跳过"
+    if detail:
+        note += f"：{detail}"
+    result.notes.append(note)
+    failures = getattr(result, "parse_failures", None)
+    if isinstance(failures, list):
+        failure = {"path": rel, "error_type": error_type, "detail": detail}
+        if failure not in failures:
+            failures.append(failure)
+
+
 def _add(
     result: Any,
     path: Path,
@@ -137,7 +156,7 @@ def _maven_dep_flag(scope_text: str) -> str:
 def parse_pom(path: Path, root: Path, result: Any) -> None:
     tree = _xml(path)
     if tree is None:
-        result.notes.append(f"{_rel(path, root)} 解析失败，已跳过")
+        record_parse_failure(result, path, root, "XMLParseError")
         return
     props: dict[str, str] = {}
     for block in _kids(tree, "properties"):
@@ -165,7 +184,16 @@ def parse_pom(path: Path, root: Path, result: Any) -> None:
         return text
 
     managed: dict[str, str] = {}
-    for block in _kids(tree, "dependencymanagement"):
+    profiles = [profile for group in _kids(tree, "profiles") for profile in _kids(group, "profile")]
+    for profile in profiles:
+        for block in _kids(profile, "properties"):
+            for child in list(block):
+                props[_local(child.tag)] = (child.text or "").strip()
+
+    management_blocks = _kids(tree, "dependencymanagement") + [
+        block for profile in profiles for block in _kids(profile, "dependencymanagement")
+    ]
+    for block in management_blocks:
         for group in _kids(block, "dependencies"):
             for dep in _kids(group, "dependency"):
                 coord = f"{resolve(_text(dep, 'groupid'))}:{resolve(_text(dep, 'artifactid'))}"
@@ -173,7 +201,12 @@ def parse_pom(path: Path, root: Path, result: Any) -> None:
                 if coord != ":" and version:
                     managed[coord] = version
 
-    for group in _kids(tree, "dependencies"):
+    dependency_groups = _kids(tree, "dependencies") + [
+        group
+        for profile in profiles
+        for group in _kids(profile, "dependencies")
+    ]
+    for group in dependency_groups:
         for dep in _kids(group, "dependency"):
             group_id = resolve(_text(dep, "groupid"))
             artifact = resolve(_text(dep, "artifactid"))
@@ -211,9 +244,25 @@ def parse_gradle(path: Path, root: Path, result: Any) -> None:
             coordinate = match.group(2)
         else:
             match = GRADLE_PLATFORM.search(line)
-            if not match:
-                continue
-            coordinate = match.group(1)
+            if match:
+                coordinate = match.group(1)
+            else:
+                group_match = re.search(r"\bgroup\s*[:=]\s*['\"]([^'\"]+)['\"]", line)
+                name_match = re.search(r"\bname\s*[:=]\s*['\"]([^'\"]+)['\"]", line)
+                version_match = re.search(r"\bversion\s*[:=]\s*['\"]?([^'\"\s,)}]+)", line)
+                if not group_match or not name_match:
+                    continue
+                version = version_match.group(1) if version_match else ""
+                coordinate = f"{group_match.group(1)}:{name_match.group(1)}:{version}"
+                configuration = re.search(
+                    r"\b(testImplementation|androidTestImplementation|implementation|api|compileOnly|"
+                    r"runtimeOnly|annotationProcessor|kapt|ksp|compile|classpath)\b",
+                    line,
+                )
+                if configuration:
+                    scope = "dev" if configuration.group(1).startswith(("test", "androidTest")) else "runtime"
+                    if configuration.group(1) == "classpath":
+                        scope = "dev"
         parts = coordinate.split(":")
         if len(parts) < 2:
             continue
@@ -295,15 +344,16 @@ def parse_sbt(path: Path, root: Path, result: Any) -> None:
 def parse_nuget_project(path: Path, root: Path, result: Any) -> None:
     tree = _xml(path)
     if tree is None:
+        record_parse_failure(result, path, root, "XMLParseError")
         return
     props = _msbuild_props(path.parent, root)
     central = _central_versions(path.parent, root)
     for elem in tree.iter():
         name = _local(elem.tag)
-        if name not in ("packagereference", "packageversion", "dependency"):
+        if name not in ("packagereference", "packageversion", "dependency", "package"):
             continue
         include = elem.get("Include") or elem.get("Update") or elem.get("id") or ""
-        version = elem.get("Version") or ""
+        version = elem.get("Version") or elem.get("version") or ""
         if not version:
             for child in list(elem):
                 if _local(child.tag) == "version":
@@ -404,6 +454,32 @@ def parse_packages_config(path: Path, root: Path, result: Any) -> None:
     parse_nuget_project(path, root, result)
 
 
+def parse_packages_lock_json(path: Path, root: Path, result: Any) -> None:
+    data = _json(path)
+    if not isinstance(data, dict):
+        record_parse_failure(result, path, root, "JSONDecodeError")
+        return
+    for target in (data.get("dependencies") or {}).values():
+        if not isinstance(target, dict):
+            continue
+        for name, meta in target.items():
+            if not isinstance(meta, dict):
+                continue
+            version = str(meta.get("resolved") or meta.get("requested") or "")
+            if not version:
+                continue
+            _add(
+                result,
+                path,
+                root,
+                str(name),
+                "NuGet",
+                version=plain_version(version),
+                declared=version,
+                scope="dev" if str(meta.get("type") or "").lower() == "development" else "runtime",
+            )
+
+
 def parse_gemfile(path: Path, root: Path, result: Any) -> None:
     group_depth = 0
     dev_depth = -1
@@ -494,7 +570,7 @@ def parse_gemspec(path: Path, root: Path, result: Any) -> None:
 def parse_composer_json(path: Path, root: Path, result: Any) -> None:
     data = _json(path)
     if not isinstance(data, dict):
-        result.notes.append(f"{_rel(path, root)} 解析失败，已跳过")
+        record_parse_failure(result, path, root, "JSONDecodeError")
         return
     if str(data.get("type") or "") == "library":
         result.lock_optional.add("Packagist")
@@ -531,12 +607,14 @@ def parse_composer_lock(path: Path, root: Path, result: Any) -> None:
 
 def parse_pubspec(path: Path, root: Path, result: Any) -> None:
     data = None
+    parse_error = ""
     try:
-        data = yaml_lite.load(_read(path))
-    except Exception:  # noqa: BLE001 - 极简 YAML 解析失败时降级
+        data = yaml_lite.load(_read(path), strict=True)
+    except Exception as exc:  # noqa: BLE001 - 极简 YAML 解析失败时降级
         data = None
+        parse_error = type(exc).__name__
     if not isinstance(data, dict):
-        result.notes.append(f"{_rel(path, root)} 解析失败，已跳过")
+        record_parse_failure(result, path, root, parse_error or "YAMLParseError")
         return
     for section, scope in (
         ("dependencies", "runtime"),
@@ -544,6 +622,15 @@ def parse_pubspec(path: Path, root: Path, result: Any) -> None:
         ("dependency_overrides", "runtime"),
     ):
         block = data.get(section)
+        if section in data and block is not None and not isinstance(block, dict):
+            record_parse_failure(
+                result,
+                path,
+                root,
+                "UnsupportedYAML",
+                f"{section} 不是映射，依赖未完整解析",
+            )
+            continue
         if not isinstance(block, dict):
             continue
         for name, spec in block.items():
@@ -917,8 +1004,13 @@ def parse_environment_yml(path: Path, root: Path, result: Any) -> None:
     except Exception:  # noqa: BLE001
         data = None
     if not isinstance(data, dict):
+        record_parse_failure(result, path, root, "YAMLParseError")
         return
-    for item in data.get("dependencies") or []:
+    dependencies = data.get("dependencies") or []
+    if not isinstance(dependencies, list):
+        record_parse_failure(result, path, root, "UnsupportedYAML", "dependencies 不是序列")
+        return
+    for item in dependencies:
         if isinstance(item, str):
             match = re.match(r"^([A-Za-z0-9][A-Za-z0-9._\-]*)\s*(?:([=<>!~]+)\s*([0-9][0-9A-Za-z.*\-]*))?", item)
             if not match:
@@ -1151,6 +1243,7 @@ HANDLERS: tuple[tuple[str, str, Handler], ...] = (
     ("*.fsproj", "manifest", parse_nuget_project),
     ("*.vbproj", "manifest", parse_nuget_project),
     ("packages.config", "manifest", parse_packages_config),
+    ("packages.lock.json", "lock", parse_packages_lock_json),
     ("Directory.Packages.props", "manifest", parse_nuget_project),
     ("*.nuspec", "manifest", parse_nuget_project),
     ("Gemfile", "manifest", parse_gemfile),
@@ -1202,6 +1295,6 @@ def handle(path: Path, root: Path, result: Any) -> str | None:
             try:
                 parser(path, root, result)
             except Exception as exc:  # noqa: BLE001 - 单个清单解析失败不应中断扫描
-                result.notes.append(f"{_rel(path, root)} 解析失败（{type(exc).__name__}），已跳过")
+                record_parse_failure(result, path, root, type(exc).__name__)
             return kind
     return None

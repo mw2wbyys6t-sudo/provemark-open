@@ -51,7 +51,7 @@ class PluginLayoutTests(unittest.TestCase):
         manifest = _read_json(PLUGIN / "package.json")
         entry = (PLUGIN / "lib" / "index.js").read_text(encoding="utf-8")
         self.assertIn(f"export const VERSION = '{manifest['version']}'", entry)
-        # 随包扫描器保持自己的版本号（0.4.0），与插件版本解耦
+        # 随包扫描器版本与插件版本解耦，由 sync-vendor --check 保证一致
         vendored = (PLUGIN / "python" / "provemark" / "__init__.py").read_text(encoding="utf-8")
         from provemark import __version__
 

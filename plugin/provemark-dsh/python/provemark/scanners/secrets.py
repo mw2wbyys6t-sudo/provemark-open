@@ -19,14 +19,9 @@ SECOND_DOWNGRADE = {
     "info": "info",
 }
 SKIP_SUFFIXES = (".min.js", ".min.css", ".map", ".snap")
-ENV_KEEP_SUFFIXES = (".example", ".sample", ".template", ".dist")
 BASE64_CANDIDATE = re.compile(r"['\"]([A-Za-z0-9+/]{20,4096}={0,2})['\"]")
 MAX_DECODED_CHARS = 8192
 MAX_CANDIDATES_PER_LINE = 3
-
-
-def _is_env_file(name: str) -> bool:
-    return name == ".env" or name.startswith(".env.")
 
 
 def _should_skip(rel: str, name: str) -> bool:
@@ -34,8 +29,6 @@ def _should_skip(rel: str, name: str) -> bool:
     if lowered.endswith(SKIP_SUFFIXES):
         return True
     if "/vendor/" in lowered or "/third_party/" in lowered:
-        return True
-    if _is_env_file(name) and not name.lower().endswith(ENV_KEEP_SUFFIXES):
         return True
     return False
 
@@ -122,7 +115,7 @@ def scan(ctx: Context) -> list[Finding]:
         is_test = info.is_test or "example" in info.rel.lower() or "sample" in info.rel.lower()
 
         for lineno, line in enumerate(info.lines, start=1):
-            if not line or len(line) > 4000:
+            if not line:
                 continue
             if "re.compile(" in line or "_PATTERNS" in line or "pattern =" in line:
                 continue

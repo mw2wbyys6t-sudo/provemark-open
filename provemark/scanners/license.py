@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import tomllib
@@ -7,7 +8,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 from ..models import Finding, Package
-from ..net import NetworkError, http_json, http_text
+from ..net import ALLOWED_HOSTS, NetworkError, http_json, http_text
 from ..rules import license_compat as compat
 from ..rules import license_data as data
 from .. import ecosystems
@@ -17,17 +18,95 @@ DEPS_DEV = "https://api.deps.dev/v3alpha/systems/{system}/packages/{name}/versio
 LICENSE_TTL = 7 * 24 * 3600
 MAX_FINDINGS = 150
 LICENSE_FILE_NAMES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "COPYING", "LICENCE")
+_COMPONENT_RE = re.compile(r"[A-Za-z0-9._@:+\-\[\]]+\Z")
+_ENCODED_PATH_SEPARATOR_RE = re.compile(r"%(?:2e|2f|5c)", re.IGNORECASE)
+
+
+def _component_problem(value: object, *, allow_slash: bool) -> str:
+    if not isinstance(value, str) or not value:
+        return "为空或不是有效文本"
+    if any(
+        character.isspace() or ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F
+        for character in value
+    ):
+        return "包含空白或控制字符"
+    if "\\" in value:
+        return "包含反斜杠"
+    if "?" in value or "#" in value:
+        return "包含查询或片段分隔符"
+    if _ENCODED_PATH_SEPARATOR_RE.search(value):
+        return "包含编码的点或路径分隔符"
+    path_parts = value.split("/")
+    if any(part == ".." for part in path_parts):
+        return "包含父路径段"
+    if any(part == "." for part in path_parts):
+        return "包含当前路径段"
+    if not allow_slash and "/" in value:
+        return "包含路径分隔符"
+    if allow_slash and any(not part for part in path_parts):
+        return "包含空路径段"
+    if any(not _COMPONENT_RE.fullmatch(part) for part in path_parts):
+        return "包含白名单外字符"
+    return ""
+
+
+def _note_skip(ctx: Context, package: Package, field: str, reason: str) -> None:
+    name = getattr(package, "name", "")
+    if not isinstance(name, str) or len(name) > 80 or _component_problem(name, allow_slash=True):
+        label = "<未通过校验的依赖>"
+    elif "@" in name and ":" in name:
+        label = "<已隐藏标识>"
+    else:
+        label = name
+    ecosystem = getattr(package, "ecosystem", "unknown")
+    if not isinstance(ecosystem, str) or not re.fullmatch(r"[A-Za-z0-9._ -]{1,32}", ecosystem):
+        ecosystem = "<unknown>"
+    if isinstance(name, str) and ":" in name and ecosystem != "Maven":
+        label = "<已隐藏标识>"
+    message = f"license[LIC-URL] 跳过 {ecosystem} 依赖 {label} 的{field}：{reason}"
+    note = getattr(ctx, "note", None)
+    if callable(note):
+        note(message)
+        return
+    notes = getattr(ctx, "notes", None)
+    if isinstance(notes, list):
+        notes.append(message)
+
+
+def _clean_component(
+    ctx: Context,
+    package: Package,
+    value: object,
+    field: str,
+    *,
+    allow_slash: bool = False,
+    keep_slash: bool = False,
+    lower: bool = False,
+) -> str | None:
+    problem = _component_problem(value, allow_slash=allow_slash)
+    if problem:
+        _note_skip(ctx, package, field, problem)
+        return None
+    assert isinstance(value, str)
+    if lower:
+        value = value.lower()
+    if keep_slash:
+        return "/".join(urllib.parse.quote(part, safe="") for part in value.split("/"))
+    return urllib.parse.quote(value, safe="")
 
 
 def _license_file(ctx: Context) -> tuple[str, str]:
+    root_real = ctx.root.resolve()
     for name in LICENSE_FILE_NAMES:
-        path = ctx.root / name
-        if path.is_file():
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+        candidate = ctx.root / name
+        try:
+            path = candidate.resolve(strict=True)
+            if not path.is_relative_to(root_real) or not path.is_file():
                 continue
-            return data.detect_from_text(text), name
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except (OSError, RuntimeError):
+            continue
+        return data.detect_from_text(text), name
     return "", ""
 
 
@@ -70,10 +149,15 @@ def _manifest_license(ctx: Context) -> tuple[str, str]:
 
 
 def _pypi_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(ctx, package, package.ref, "包名")
+    version = _clean_component(ctx, package, package.version, "版本")
+    if name is None or version is None:
+        return ""
     payload = http_json(
-        f"https://pypi.org/pypi/{urllib.parse.quote(package.ref)}/{urllib.parse.quote(package.version)}/json",
+        f"https://pypi.org/pypi/{name}/{version}/json",
         timeout=ctx.config.timeout,
         retries=0,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     if not isinstance(payload, dict):
         return ""
@@ -87,11 +171,17 @@ def _pypi_license(ctx: Context, package: Package) -> str:
 
 
 def _npm_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(
+        ctx, package, package.ref, "包名", allow_slash=True, keep_slash=True
+    )
+    version = _clean_component(ctx, package, package.version, "版本")
+    if name is None or version is None:
+        return ""
     payload = http_json(
-        f"https://registry.npmjs.org/{urllib.parse.quote(package.ref, safe='@/')}/"
-        f"{urllib.parse.quote(package.version)}",
+        f"https://registry.npmjs.org/{name}/{version}",
         timeout=ctx.config.timeout,
         retries=0,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     if not isinstance(payload, dict):
         return ""
@@ -102,11 +192,15 @@ def _npm_license(ctx: Context, package: Package) -> str:
 
 
 def _crates_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(ctx, package, package.ref, "包名")
+    version = _clean_component(ctx, package, package.version, "版本")
+    if name is None or version is None:
+        return ""
     payload = http_json(
-        f"https://crates.io/api/v1/crates/{urllib.parse.quote(package.ref)}/"
-        f"{urllib.parse.quote(package.version)}",
+        f"https://crates.io/api/v1/crates/{name}/{version}",
         timeout=ctx.config.timeout,
         retries=0,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     if not isinstance(payload, dict):
         return ""
@@ -114,8 +208,18 @@ def _crates_license(ctx: Context, package: Package) -> str:
 
 
 def _packagist_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(
+        ctx, package, package.ref, "包名", allow_slash=True, keep_slash=True
+    )
+    if _clean_component(ctx, package, package.version, "版本") is None:
+        return ""
+    if name is None:
+        return ""
     payload = http_json(
-        f"https://repo.packagist.org/p2/{package.ref}.json", timeout=ctx.config.timeout, retries=0
+        f"https://repo.packagist.org/p2/{name}.json",
+        timeout=ctx.config.timeout,
+        retries=0,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     if not isinstance(payload, dict):
         return ""
@@ -132,10 +236,16 @@ def _packagist_license(ctx: Context, package: Package) -> str:
 
 
 def _rubygems_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(ctx, package, package.ref, "包名")
+    if _clean_component(ctx, package, package.version, "版本") is None:
+        return ""
+    if name is None:
+        return ""
     payload = http_json(
-        f"https://rubygems.org/api/v1/versions/{urllib.parse.quote(package.ref)}.json",
+        f"https://rubygems.org/api/v1/versions/{name}.json",
         timeout=ctx.config.timeout,
         retries=0,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     if not isinstance(payload, list):
         return ""
@@ -148,10 +258,16 @@ def _rubygems_license(ctx: Context, package: Package) -> str:
 
 
 def _hex_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(ctx, package, package.ref, "包名")
+    if _clean_component(ctx, package, package.version, "版本") is None:
+        return ""
+    if name is None:
+        return ""
     payload = http_json(
-        f"https://hex.pm/api/packages/{urllib.parse.quote(package.ref)}",
+        f"https://hex.pm/api/packages/{name}",
         timeout=ctx.config.timeout,
         retries=0,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     if not isinstance(payload, dict):
         return ""
@@ -160,9 +276,15 @@ def _hex_license(ctx: Context, package: Package) -> str:
 
 
 def _cran_license(ctx: Context, package: Package) -> str:
+    name = _clean_component(ctx, package, package.ref, "包名")
+    if _clean_component(ctx, package, package.version, "版本") is None:
+        return ""
+    if name is None:
+        return ""
     text = http_text(
-        f"https://cran.r-project.org/web/packages/{urllib.parse.quote(package.ref)}/DESCRIPTION",
+        f"https://cran.r-project.org/web/packages/{name}/DESCRIPTION",
         timeout=ctx.config.timeout,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     for line in text.splitlines():
         if line.lower().startswith("license:"):
@@ -171,12 +293,14 @@ def _cran_license(ctx: Context, package: Package) -> str:
 
 
 def _hackage_license(ctx: Context, package: Package) -> str:
-    name = package.ref
-    version = package.version
+    name = _clean_component(ctx, package, package.ref, "包名")
+    version = _clean_component(ctx, package, package.version, "版本")
+    if name is None or version is None:
+        return ""
     text = http_text(
-        f"https://hackage.haskell.org/package/{urllib.parse.quote(name)}-{urllib.parse.quote(version)}/"
-        f"{urllib.parse.quote(name)}.cabal",
+        f"https://hackage.haskell.org/package/{name}-{version}/{name}.cabal",
         timeout=ctx.config.timeout,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
     )
     for line in text.splitlines():
         if line.lower().startswith("license:"):
@@ -184,35 +308,174 @@ def _hackage_license(ctx: Context, package: Package) -> str:
     return ""
 
 
-def _maven_license(ctx: Context, package: Package) -> str:
-    group, _, artifact = package.ref.partition(":")
-    if not artifact:
-        return ""
-    group_path = group.replace(".", "/")
-    url = (
-        f"https://repo1.maven.org/maven2/{group_path}/{artifact}/{package.version}/"
-        f"{artifact}-{package.version}.pom"
+def _maven_coordinates(ctx: Context, package: Package) -> tuple[str, str] | None:
+    group, separator, artifact = package.ref.partition(":")
+    if not separator or not group or not artifact or ":" in artifact:
+        _note_skip(ctx, package, "group:artifact", "必须且只能包含一个冒号分隔符")
+        return None
+    problem = _component_problem(group, allow_slash=True)
+    if problem:
+        _note_skip(ctx, package, "group", problem)
+        return None
+    if any(not label for part in group.split("/") for label in part.split(".")):
+        _note_skip(ctx, package, "group", "包含空的 Maven 组标签")
+        return None
+    artifact_name = _clean_component(ctx, package, artifact, "artifact")
+    if artifact_name is None:
+        return None
+    group_path = "/".join(
+        urllib.parse.quote(label, safe="")
+        for part in group.split("/")
+        for label in part.split(".")
     )
-    text = http_text(url, timeout=ctx.config.timeout)
+    return group_path, artifact_name
+
+
+def _maven_license(ctx: Context, package: Package) -> str:
+    coordinates = _maven_coordinates(ctx, package)
+    version = _clean_component(ctx, package, package.version, "版本")
+    if coordinates is None or version is None:
+        return ""
+    group_path, artifact_name = coordinates
+    url = (
+        f"https://repo1.maven.org/maven2/{group_path}/{artifact_name}/{version}/"
+        f"{artifact_name}-{version}.pom"
+    )
+    text = http_text(
+        url,
+        timeout=ctx.config.timeout,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
+    )
     names = re.findall(r"<license>.*?<name>([^<]+)</name>", text, re.S)
     return " OR ".join(dict.fromkeys(name.strip() for name in names if name.strip()))
 
 
+def _external_url_problem(url: object) -> str:
+    if not isinstance(url, str) or not url:
+        return "为空或不是有效文本"
+    if any(
+        character.isspace() or ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F
+        for character in url
+    ):
+        return "包含空白或控制字符"
+    if "\\" in url:
+        return "包含反斜杠"
+    if "?" in url or "#" in url:
+        return "包含查询或片段分隔符"
+    if _ENCODED_PATH_SEPARATOR_RE.search(url):
+        return "包含编码的点或路径分隔符"
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname
+        port = parsed.port
+    except (TypeError, ValueError):
+        return "URL 无法解析"
+    if parsed.scheme.lower() not in ("http", "https"):
+        return "URL 协议不受支持"
+    if not host:
+        return "URL 缺少主机名"
+    if parsed.username is not None or parsed.password is not None:
+        return "URL 不能包含用户信息"
+    if port is not None and port not in (80, 443):
+        return "URL 端口不受支持"
+    if any(part in (".", "..") for part in parsed.path.split("/")):
+        return "URL 路径包含当前或父路径段"
+    return ""
+
+
+def _raw_license_url_checked(url: object) -> tuple[str, str]:
+    problem = _external_url_problem(url)
+    if problem:
+        return "", problem
+    assert isinstance(url, str)
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() == "http":
+        parsed = parsed._replace(scheme="https")
+        url = urllib.parse.urlunsplit(parsed)
+    if (parsed.hostname or "").lower() == "github.com":
+        parts = parsed.path.split("/")
+        if len(parts) >= 5 and parts[3] == "blob":
+            owner, repo = parts[1], parts[2]
+            ref_path = parts[4:]
+            for field, value in (("owner", owner), ("repo", repo)):
+                problem = _component_problem(value, allow_slash=False)
+                if problem:
+                    return "", f"GitHub {field} {problem}"
+            if not ref_path:
+                return "", "GitHub ref/path 为空"
+            encoded_path = []
+            for segment in ref_path:
+                problem = _component_problem(segment, allow_slash=False)
+                if problem:
+                    return "", f"GitHub ref/path {problem}"
+                encoded_path.append(urllib.parse.quote(segment, safe=""))
+            return (
+                "https://raw.githubusercontent.com/"
+                f"{urllib.parse.quote(owner, safe='')}/"
+                f"{urllib.parse.quote(repo, safe='')}/"
+                f"{'/'.join(encoded_path)}"
+            ), ""
+    return url, ""
+
+
 def _raw_license_url(url: str) -> str:
-    target = url.replace("http://", "https://", 1)
-    match = re.match(r"https://github\.com/([^/]+)/([^/]+)/blob/(.+)", target)
-    if match:
-        return (
-            f"https://raw.githubusercontent.com/{match.group(1)}/{match.group(2)}/"
-            f"{match.group(3)}"
-        )
+    target, _problem = _raw_license_url_checked(url)
     return target
 
 
+def _is_ip_literal(host: str) -> bool:
+    address = host.split("%", 1)[0]
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        return bool(re.fullmatch(r"[0-9.]+", host))
+    return True
+
+
+def _host_is_trusted(host: str, allowed_hosts: object) -> bool:
+    if host in ALLOWED_HOSTS:
+        return True
+    if allowed_hosts is None or isinstance(allowed_hosts, (str, bytes)):
+        return False
+    try:
+        trusted = {
+            value.lower()
+            for value in allowed_hosts  # type: ignore[union-attr]
+            if isinstance(value, str)
+        }
+        return host in trusted
+    except TypeError:
+        return False
+
+
+def _external_license_url(ctx: Context, package: Package, target: str) -> str:
+    converted, problem = _raw_license_url_checked(target)
+    if problem:
+        _note_skip(ctx, package, "licenseUrl", problem)
+        return ""
+    parsed = urllib.parse.urlsplit(converted)
+    host = (parsed.hostname or "").lower()
+    if _is_ip_literal(host):
+        _note_skip(ctx, package, "licenseUrl", "不允许 IP 字面量主机")
+        return ""
+    allowed_hosts = getattr(ctx.config, "network_allowed_hosts", [])
+    if not _host_is_trusted(host, allowed_hosts):
+        _note_skip(ctx, package, "licenseUrl", "外链主机不在网络允许列表")
+        return ""
+    return converted
+
+
 def _nuget_license(ctx: Context, package: Package) -> str:
-    name = package.ref.lower()
-    url = f"https://api.nuget.org/v3-flatcontainer/{name}/{package.version}/{name}.nuspec"
-    text = http_text(url, timeout=ctx.config.timeout)
+    name = _clean_component(ctx, package, package.ref, "包名", lower=True)
+    version = _clean_component(ctx, package, package.version, "版本")
+    if name is None or version is None:
+        return ""
+    url = f"https://api.nuget.org/v3-flatcontainer/{name}/{version}/{name}.nuspec"
+    text = http_text(
+        url,
+        timeout=ctx.config.timeout,
+        allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
+    )
     expression = re.search(r'<license[^>]*type="expression"[^>]*>([^<]+)</license>', text)
     if expression:
         return expression.group(1).strip()
@@ -220,16 +483,36 @@ def _nuget_license(ctx: Context, package: Package) -> str:
     if not license_url:
         return ""
     target = license_url.group(1).strip()
-    if "licenses.nuget.org/" in target:
-        return target.rstrip("/").rsplit("/", 1)[-1]
-    osi = re.search(r"opensource\.org/licenses/([a-z0-9.\-]+?)(?:-license)?(?:\.php|\.html)?/?$", target.lower())
-    if osi:
-        return osi.group(1).upper()
-    if not target.lower().startswith("http"):
+    problem = _external_url_problem(target)
+    if problem:
+        _note_skip(ctx, package, "licenseUrl", problem)
+        return ""
+    parsed = urllib.parse.urlsplit(target)
+    host = (parsed.hostname or "").lower()
+    if host == "licenses.nuget.org":
+        expression = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        if expression and not _component_problem(expression, allow_slash=False):
+            return expression
+        _note_skip(ctx, package, "licenseUrl", "NuGet 许可证表达式无法识别")
+        return ""
+    if host in ("opensource.org", "www.opensource.org"):
+        osi = re.fullmatch(
+            r"/licenses/([a-z0-9.\-]+?)(?:-license)?(?:\.php|\.html)?/?",
+            parsed.path.lower(),
+        )
+        if osi:
+            return osi.group(1).upper()
+    external_url = _external_license_url(ctx, package, target)
+    if not external_url:
         return ""
     try:
-        license_text = http_text(_raw_license_url(target), timeout=ctx.config.timeout)
+        license_text = http_text(
+            external_url,
+            timeout=ctx.config.timeout,
+            allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
+        )
     except NetworkError:
+        _note_skip(ctx, package, "licenseUrl", "外链请求失败或被网络安全策略拒绝")
         return ""
     detected = data.detect_from_text(license_text[:200000])
     if detected:
@@ -288,13 +571,31 @@ def _package_license(ctx: Context, package: Package, *, allow_network: bool = Tr
     version = package.version
     if package.ecosystem == "Go" and not version.startswith("v"):
         version = f"v{version}"
+    if ecosystems.registry_kind(package.ecosystem) == "maven":
+        if _maven_coordinates(ctx, package) is None:
+            return ""
+    clean_name = _clean_component(
+        ctx,
+        package,
+        package.ref,
+        "包名",
+        allow_slash=package.ecosystem in {"Go", "npm", "Maven"},
+    )
+    clean_version = _clean_component(ctx, package, version, "版本")
+    if clean_name is None or clean_version is None:
+        return ""
     url = DEPS_DEV.format(
         system=system,
-        name=urllib.parse.quote(package.ref, safe=""),
-        version=urllib.parse.quote(version, safe=""),
+        name=clean_name,
+        version=clean_version,
     )
     try:
-        payload = http_json(url, timeout=ctx.config.timeout, retries=0)
+        payload = http_json(
+            url,
+            timeout=ctx.config.timeout,
+            retries=0,
+            allowed_hosts=getattr(ctx.config, "network_allowed_hosts", []),
+        )
     except NetworkError:
         return _registry_license(ctx, package, allow_network=allow_network)
     if not isinstance(payload, dict):

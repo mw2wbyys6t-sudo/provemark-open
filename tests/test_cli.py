@@ -87,7 +87,7 @@ class ConfigValidationTests(unittest.TestCase):
 
     def _load(self, body: str):
         write(self.root, ".provemark.toml", body)
-        return load_config(self.root)
+        return load_config(self.root, trust_repo_config=True)
 
     def test_rejects_quoted_number(self) -> None:
         with self.assertRaises(ConfigError) as ctx:
@@ -204,7 +204,9 @@ class TrackedExcludeTests(unittest.TestCase):
             self.assertIn("HYG-006", out)
 
             write(root, ".provemark.toml", '[scan]\nexclude = [".env"]\n')
-            _, out, _ = run(["scan", str(root), "--offline", "--verbose", "--no-color"])
+            _, out, _ = run([
+                "scan", str(root), "--offline", "--verbose", "--no-color", "--trust-repo-config",
+            ])
             self.assertNotIn("HYG-006", out)
 
 
@@ -240,7 +242,7 @@ class LegacyCompatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             write(root, ".reposentinel.toml", '[gate]\nfail_on = "critical"\n')
-            self.assertEqual(load_config(root).fail_on, "critical")
+            self.assertEqual(load_config(root, trust_repo_config=True).fail_on, "critical")
 
     def test_new_config_wins_over_legacy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

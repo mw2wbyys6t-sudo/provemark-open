@@ -153,7 +153,7 @@ node "<PM>\bin\provemark.mjs" scan <repo> --only pii -f json -o "$env:TEMP\prove
 或直接用仓库自带的 composite Action（`action/action.yml`，版本与 CLI 一致）：
 
 ```yaml
-- uses: <owner>/provemark/action@v0.4.0
+- uses: <owner>/provemark/action@v0.8.0
   with:
     fail-on: high
     min-confidence: "0.5"

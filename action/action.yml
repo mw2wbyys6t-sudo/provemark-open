@@ -30,7 +30,7 @@ inputs:
     required: false
     default: "true"
   extra-args:
-    description: 追加给 scan 的参数，例如 --offline 或 --sbom sbom.json
+    description: 追加受限 scan 参数：--only/--skip（逗号分隔扫描器名）、--offline、--no-history、--quiet、--verbose
     required: false
     default: ""
 
@@ -68,13 +68,78 @@ runs:
         INPUT_EXTRA: ${{ inputs.extra-args }}
       run: |
         set -euo pipefail
-        mkdir -p "$(dirname "$INPUT_SARIF")"
+        extra_args=()
+        raw_args=()
+        while IFS= read -r extra_line; do
+          line_args=()
+          read -r -a line_args <<< "${extra_line}"
+          if (( ${#line_args[@]} > 0 )); then
+            raw_args+=("${line_args[@]}")
+          fi
+        done <<< "${INPUT_EXTRA}"
+
+        reject_extra_arg() {
+          printf '::error::extra-args 包含不支持的参数：%s\n' "$1" >&2
+          exit 2
+        }
+
+        validate_scanner_list() {
+          local scanner_list="$1"
+          local scanner_name
+          local -a scanner_names=()
+          if [[ ! "${scanner_list}" =~ ^[a-z]+(,[a-z]+)*$ ]]; then
+            reject_extra_arg "${scanner_list}"
+          fi
+          IFS=',' read -r -a scanner_names <<< "${scanner_list}"
+          for scanner_name in "${scanner_names[@]}"; do
+            case "${scanner_name}" in
+              repo|secrets|pii|security|ai|dependency|license|supply|fossa) ;;
+              *) reject_extra_arg "${scanner_name}" ;;
+            esac
+          done
+        }
+
+        index=0
+        while (( index < ${#raw_args[@]} )); do
+          token="${raw_args[$index]}"
+          case "${token}" in
+            --offline|--no-history|--quiet|--verbose)
+              extra_args+=("${token}")
+              index=$((index + 1))
+              ;;
+            --only|--skip)
+              if (( index + 1 >= ${#raw_args[@]} )); then
+                reject_extra_arg "${token} 缺少扫描器列表"
+              fi
+              scanner_list="${raw_args[$((index + 1))]}"
+              validate_scanner_list "${scanner_list}"
+              extra_args+=("${token}" "${scanner_list}")
+              index=$((index + 2))
+              ;;
+            --only=*|--skip=*)
+              scanner_list="${token#*=}"
+              validate_scanner_list "${scanner_list}"
+              extra_args+=("${token}")
+              index=$((index + 1))
+              ;;
+            --config|--config=*|--output|--output=*|-o|-o*|\
+            --format|--format=*|-f|-f*|--fail-on|--fail-on=*|\
+            --min-confidence|--min-confidence=*|--trust-repo-config|--trust-repo-config=*)
+              reject_extra_arg "${token} 不能覆盖安全参数"
+              ;;
+            *)
+              reject_extra_arg "${token} 不是允许的 scan 参数"
+              ;;
+          esac
+        done
+
+        mkdir -p -- "$(dirname -- "$INPUT_SARIF")"
         provemark scan "$INPUT_PATH" \
+          "${extra_args[@]}" \
           --fail-on "$INPUT_FAIL_ON" \
           --min-confidence "$INPUT_MIN_CONFIDENCE" \
           --format sarif \
-          -o "$INPUT_SARIF" \
-          ${INPUT_EXTRA:-}
+          -o "$INPUT_SARIF"
         echo "sarif-path=$INPUT_SARIF" >> "$GITHUB_OUTPUT"
 
     - name: Upload SARIF

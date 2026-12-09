@@ -78,7 +78,7 @@ jobs:
       - name: Install
         run: pip install .
       - name: Scan
-        run: provemark scan --fail-on high --min-confidence 0.5 --format sarif -o provemark.sarif
+        run: provemark scan --offline --fail-on high --min-confidence 0.5 --format sarif -o provemark.sarif
       - name: Upload SARIF
         if: always()
         continue-on-error: true

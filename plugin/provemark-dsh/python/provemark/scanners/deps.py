@@ -30,6 +30,7 @@ class DepsResult:
     indexes: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     lock_optional: set[str] = field(default_factory=set)
+    parse_failures: list[dict[str, str]] = field(default_factory=list)
 
     def declare(self, ecosystem: str, name: str) -> None:
         self.declared.setdefault(ecosystem, set()).add(name.lower())
@@ -49,6 +50,14 @@ def _pin_version(spec: str) -> str:
         if match:
             return match.group("v")
     return ""
+
+
+def _npm_version(spec: str) -> str:
+    text = str(spec or "").strip()
+    exact = re.fullmatch(r"=?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)", text)
+    if exact:
+        return exact.group(1)
+    return _pin_version(text.lstrip("="))
 
 
 def _split_requirement(text: str) -> tuple[str, str, str] | None:
@@ -154,7 +163,7 @@ def parse_pyproject_toml(path: Path, root: Path, result: DepsResult) -> None:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
     except (OSError, tomllib.TOMLDecodeError):
-        result.notes.append(f"{_rel(path, root)} 解析失败，已跳过")
+        manifests.record_parse_failure(result, path, root, "TOMLDecodeError")
         return
 
     def add(name: str, spec: str, scope: str) -> None:
@@ -248,7 +257,7 @@ def parse_package_json(path: Path, root: Path, result: DepsResult) -> None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        result.notes.append(f"{_rel(path, root)} 解析失败，已跳过")
+        manifests.record_parse_failure(result, path, root, "JSONDecodeError")
         return
     manifest = _rel(path, root)
     for section, scope in (
@@ -259,14 +268,21 @@ def parse_package_json(path: Path, root: Path, result: DepsResult) -> None:
     ):
         for name, spec in (data.get(section) or {}).items():
             result.declare("npm", name)
+            spec_text = str(spec)
+            locator = ""
+            if spec_text.startswith(("git+", "http://", "https://")):
+                locator = "url:" + spec_text
+            elif spec_text.startswith(("file:", "link:")):
+                locator = spec_text
             result.packages.append(
                 Package(
                     name=name,
                     ecosystem="npm",
-                    version=_pin_version(str(spec).lstrip("=")),
-                    declared=str(spec),
+                    version=_npm_version(spec_text),
+                    declared=spec_text,
                     manifest=manifest,
                     scope=scope,
+                    locator=locator,
                 )
             )
 
@@ -360,6 +376,8 @@ def parse_pnpm_lock(path: Path, root: Path, result: DepsResult) -> dict[str, str
         if not match:
             continue
         name, version = match.group(1), match.group(2)
+        name = name.strip("'\"")
+        version = version.rstrip("'\"")
         if name.startswith("@"):
             versions.setdefault(name, version)
             result.packages.append(
@@ -432,7 +450,7 @@ def parse_cargo_toml(path: Path, root: Path, result: DepsResult) -> None:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
     except (OSError, tomllib.TOMLDecodeError):
-        result.notes.append(f"{_rel(path, root)} 解析失败，已跳过")
+        manifests.record_parse_failure(result, path, root, "TOMLDecodeError")
         return
     manifest = _rel(path, root)
     sections = (
@@ -507,10 +525,19 @@ def parse_cargo_lock(path: Path, root: Path, result: DepsResult) -> dict[str, st
     return versions
 
 
-def discover(root: Path, config: Config) -> list[Path]:
+def discover(root: Path, config: Config, skipped_symlinks: list[str] | None = None) -> list[Path]:
     found: list[Path] = []
+    root_real = root.resolve()
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        try:
+            resolved = path.resolve(strict=True)
+            if not resolved.is_relative_to(root_real):
+                if skipped_symlinks is not None:
+                    skipped_symlinks.append(ecosystems.rel_path(path, root))
+                continue
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_file():
             continue
         rel = _rel(path, root)
         if config.is_excluded(rel):
@@ -530,51 +557,28 @@ def _rel(path: Path, root: Path) -> str:
 def collect(root: Path, config: Config) -> DepsResult:
     result = DepsResult()
     manifests.reset_caches()
-    paths = discover(root, config)
+    skipped_symlinks: list[str] = []
+    paths = discover(root, config, skipped_symlinks)
+    if skipped_symlinks:
+        result.notes.append(
+            "依赖清单符号链接越界或无法解析，已跳过：" + ", ".join(skipped_symlinks)
+        )
     manifests.parse_actions(root, config, result)
 
     added = 0
     for path in paths:
         before = len(result.packages)
-        name = path.name
-        if name.startswith("requirements") and name.endswith(".txt"):
-            result.manifests.append(path)
-            parse_requirements_txt(path, root, result)
-        elif name == "pyproject.toml":
-            result.manifests.append(path)
-            parse_pyproject_toml(path, root, result)
-        elif name == "Pipfile":
-            result.manifests.append(path)
-            parse_pipfile(path, root, result)
-        elif name == "package.json":
-            result.manifests.append(path)
-            parse_package_json(path, root, result)
-        elif name == "package-lock.json":
+        try:
+            kind = _parse_path(path, root, result)
+        except Exception as exc:  # noqa: BLE001 - one malformed manifest must not abort discovery
+            manifests.record_parse_failure(result, path, root, type(exc).__name__)
+            kind = None
+        if kind == "lock" and path not in result.lockfiles:
             result.lockfiles.append(path)
-            parse_package_lock(path, root, result)
-        elif name == "yarn.lock":
-            result.lockfiles.append(path)
-            parse_yarn_lock(path, root, result)
-        elif name == "pnpm-lock.yaml":
-            result.lockfiles.append(path)
-            parse_pnpm_lock(path, root, result)
-        elif name == "go.mod":
+        elif kind == "manifest" and path not in result.manifests:
             result.manifests.append(path)
-            parse_go_mod(path, root, result)
-        elif name == "Cargo.toml":
-            result.manifests.append(path)
-            parse_cargo_toml(path, root, result)
-        elif name == "Cargo.lock":
-            result.lockfiles.append(path)
-            parse_cargo_lock(path, root, result)
-        else:
-            kind = manifests.handle(path, root, result)
-            if kind == "lock":
-                result.lockfiles.append(path)
-            elif kind == "manifest":
-                result.manifests.append(path)
-            if kind is None:
-                continue
+        if kind is None:
+            continue
         added += len(result.packages) - before
         if added > 20000:
             result.notes.append("依赖数量超过 20000，已停止继续解析")
@@ -584,6 +588,41 @@ def collect(root: Path, config: Config) -> DepsResult:
     for package in result.packages:
         package.direct = result.is_declared(package.ecosystem, package.name) and not package.indirect
     return result
+
+
+def _parse_path(path: Path, root: Path, result: DepsResult) -> str | None:
+    name = path.name
+    if name.startswith("requirements") and name.endswith(".txt"):
+        parse_requirements_txt(path, root, result)
+        return "manifest"
+    if name == "pyproject.toml":
+        parse_pyproject_toml(path, root, result)
+        return "manifest"
+    if name == "Pipfile":
+        parse_pipfile(path, root, result)
+        return "manifest"
+    if name == "package.json":
+        parse_package_json(path, root, result)
+        return "manifest"
+    if name == "package-lock.json":
+        parse_package_lock(path, root, result)
+        return "lock"
+    if name == "yarn.lock":
+        parse_yarn_lock(path, root, result)
+        return "lock"
+    if name == "pnpm-lock.yaml":
+        parse_pnpm_lock(path, root, result)
+        return "lock"
+    if name == "go.mod":
+        parse_go_mod(path, root, result)
+        return "manifest"
+    if name == "Cargo.toml":
+        parse_cargo_toml(path, root, result)
+        return "manifest"
+    if name == "Cargo.lock":
+        parse_cargo_lock(path, root, result)
+        return "lock"
+    return manifests.handle(path, root, result)
 
 
 def _dedupe(packages: list[Package]) -> list[Package]:

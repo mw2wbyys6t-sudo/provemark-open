@@ -4,6 +4,69 @@ from ..models import CATEGORIES
 from . import ai_patterns, secrets, security_patterns
 
 MANUAL: dict[str, dict[str, str]] = {
+    "CFG-001": {
+        "title": "不可信配置试图放宽扫描门禁",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库自动发现的配置降低了 fail_on 门槛或提高了 min_confidence，相关放宽项已被忽略。",
+        "remediation": "将宽松配置移到 CI 显式 --config；确认仓库配置可信后再使用 --trust-repo-config。",
+    },
+    "CFG-002": {
+        "title": "不可信配置包含扫描豁免",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "不可信仓库配置中的 [[ignore]] 不能作为可信豁免，已全部忽略。",
+        "remediation": "由安全负责人通过显式可信配置登记豁免，或使用 --trust-repo-config 明确信任该仓库。",
+    },
+    "CFG-003": {
+        "title": "不可信配置试图降低规则级别",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置将规则 severity 下调到目录默认级别以下，相关降级项已被忽略。",
+        "remediation": "仅保留级别上调；确需降级时，使用 CI 显式 --config 或 --trust-repo-config。",
+    },
+    "CFG-004": {
+        "title": "不可信配置试图缩小扫描范围",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置新增排除路径、提高文件上限或提高 severity_floor，相关放宽项已被忽略。",
+        "remediation": "只提交扩大扫描范围的收紧项；自定义排除与资源上限应由可信 CI 配置管理。",
+    },
+    "CFG-005": {
+        "title": "不可信许可证策略试图放宽限制",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置新增宽松许可、移除默认限制、降低未知许可证级别或添加例外，相关放宽项已被忽略。",
+        "remediation": "许可证例外与白名单扩大需由合规负责人通过显式可信配置批准。",
+    },
+    "CFG-006": {
+        "title": "不可信网络配置试图减少数据或扩大主机信任",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置关闭联网漏洞数据、追加 allowed_hosts 或提高超时，相关放宽项已被忽略。",
+        "remediation": "仅允许降低 timeout；网络开关与主机允许列表应由可信扫描环境统一配置。",
+    },
+    "CFG-007": {
+        "title": "不可信配置试图关闭敏感数据扫描",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置设置 pii.enabled=false，该放宽项已被忽略。",
+        "remediation": "保持 PII 扫描开启；确需关闭时使用显式可信配置。",
+    },
+    "CFG-008": {
+        "title": "不可信配置试图允许调试日志",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置设置 ai.allow_debug_logs=true，该放宽项已被忽略。",
+        "remediation": "移除该放宽项，或在确认仓库可信后使用 --trust-repo-config。",
+    },
+    "CFG-009": {
+        "title": "不可信配置试图添加软件包索引主机",
+        "severity": "high",
+        "category": "hygiene",
+        "message": "仓库配置向 supply.allowed_indexes 添加默认列表外的主机，新增项已被忽略。",
+        "remediation": "内部制品库等额外主机应由安全负责人通过显式可信配置批准。",
+    },
     "SEC-017": {
         "title": "疑似硬编码密钥（高熵字符串）",
         "severity": "medium",
@@ -330,6 +393,34 @@ MANUAL: dict[str, dict[str, str]] = {
     },
     "IGN-001": {"title": "豁免已过期", "severity": "medium", "message": "豁免超出有效期。", "remediation": "修复问题或重新登记。"},
     "IGN-002": {"title": "致命问题不允许被豁免", "severity": "high", "message": "必须本次修复。", "remediation": "轮换凭据或移除恶意依赖。"},
+    "MAN-001": {
+        "title": "依赖清单未完整解析",
+        "severity": "medium",
+        "category": "dependency",
+        "message": "清单语法或 YAML 结构不受支持，依赖与漏洞结论可能缺失。",
+        "remediation": "修复清单语法，或改用受支持的配置写法后重新扫描。",
+    },
+    "FILE-001": {
+        "title": "文件超过体积上限，未完整扫描",
+        "severity": "medium",
+        "category": "hygiene",
+        "message": "大文件未读取，不能据此排除凭据或恶意代码。",
+        "remediation": "拆分文件，或由可信配置调高 scan.max_file_bytes。",
+    },
+    "FILE-002": {
+        "title": "超大文件命中敏感类别，需完整性复核",
+        "severity": "medium",
+        "category": "hygiene",
+        "message": "文件超过 20000 行并命中敏感类别，需要人工复核解析与告警覆盖。",
+        "remediation": "拆分超大文件，并检查第 20000 行之后的内容。",
+    },
+    "FILE-003": {
+        "title": "文件数超过上限，扫描不完整",
+        "severity": "medium",
+        "category": "hygiene",
+        "message": "达到 scan.max_files 后停止采集，剩余文件没有检查。",
+        "remediation": "缩小范围或由可信配置调高 scan.max_files。",
+    },
 }
 
 
@@ -402,6 +493,9 @@ def _category_of(rule_id: str) -> str:
         "PII": "pii",
         "FOS": "license",
         "IGN": "hygiene",
+        "CFG": "hygiene",
+        "MAN": "dependency",
+        "FILE": "hygiene",
     }.get(prefix, "hygiene")
 
 

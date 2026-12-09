@@ -330,7 +330,7 @@ def scan(ctx: Context) -> list[Finding]:
         aggregates: dict[str, list[tuple[int, str, dict]]] = {}
 
         for lineno, line in enumerate(info.lines, start=1):
-            if not line or len(line) > 2000:
+            if not line:
                 continue
             if "re.compile(" in line or "pattern =" in line:
                 continue

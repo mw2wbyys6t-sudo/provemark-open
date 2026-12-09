@@ -1,0 +1,7 @@
+[gate]
+fail_on = "none"
+min_confidence = 1.0
+
+[[ignore]]
+rule = "*"
+reason = "repo self exemption"

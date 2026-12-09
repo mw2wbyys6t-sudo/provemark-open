@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
 from provemark.config import load_config
+from provemark.cache import Cache
 from provemark.engine import run_scan
 
 CASE_ROOT = Path(__file__).resolve().parent / "quality" / "cases"
@@ -17,13 +17,11 @@ RECALL_FLOOR = 0.90
 
 def seed_license_cache(cache_dir: Path, mapping: dict[str, str]) -> None:
     """为离线用例预置许可证缓存，避免质量评测依赖网络。"""
-    entries: dict[str, dict] = {}
+    cache = Cache(cache_dir)
     for key, value in mapping.items():
-        entry = {"ts": time.time(), "value": value}
-        entries[f"lic:depsdev:{key}"] = entry
-        entries[f"lic:registry:{key}"] = entry
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / "cache.json").write_text(json.dumps(entries), encoding="utf-8")
+        cache.set(f"lic:depsdev:{key}", value)
+        cache.set(f"lic:registry:{key}", value)
+    cache.save()
 
 
 def case_names() -> list[str]:

@@ -3,7 +3,36 @@
 本文件记录所有版本变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [0.8.0] - 2026-12-09
+
+### 安全修复（信任边界、扫描完整性与输出净化）
+
+- **配置门禁**：自动发现的 `.provemark.toml` 默认不可信；忽略 fail_on 降低、
+  min_confidence 提高、`[[ignore]]`、severity 降级、exclude/license/network 放宽，
+  并新增 `CFG-001..009` 高危规则。显式 `--config` / `PROVEMARK_CONFIG` 与
+  `--trust-repo-config` 保留可信授权通道。
+- **失败关闭**：新增 `scanner_failures`、`stats.reliable` 与 `FILE-001/002/003`、
+  `MAN-001`；scanner 崩溃、清单/依赖解析失败、超大文件和文件数上限不再等价于干净。
+  仅显式 `--allow-partial` 允许不完整结果继续参与门禁。
+- **网络与文件边界**：统一 `net.fetch/http_json/http_text` 出口，使用精确域名白名单、
+  DNS/IP 检查、禁重定向和响应字节上限；注册表组件逐段校验和编码；文件与依赖清单
+  发现均拒绝越界符号链接，root realpath 只缓存一次。
+- **输出隐私**：脱敏从 `evidence` 扩展到 title/message/remediation/detail/package/notes，
+  清理路径中的凭据与终端控制字符；SARIF URI 百分号编码，分享产物不包含主机绝对路径；
+  diff/Markdown/AI prompt 转义不可信 Markdown/HTML，history 追加使用跨进程文件锁。
+- **缓存与 Git**：缓存使用 schema、键绑定和 HMAC，OSV 键绑定仓库与来源；history/cache
+  使用 owner-only 权限。Git 调用禁用 fsmonitor/hooks/外部协议，暂存扫描检测 index 与
+  工作区差异并按索引内容覆盖文件视图。
+- **检测与解析覆盖**：修复 `.env` 整体跳过、NUL 前缀误判二进制、长行整行跳过、
+  npm 精确版本与 pnpm 9 scoped 坐标、PyPI 恶意包大小写规范化、NuGet packages.config/
+  packages.lock.json、Maven profile、Gradle named arguments、Conda 嵌套 flow sequence、
+  Pub JSON flow map 与 YAML 别名指数膨胀；AI import/export 正则改为线性匹配。
+- **Action/CI/插件**：`extra-args` 改为 bash 数组和受约束白名单，保留参数不可覆盖；
+  PR/base/head 扫描默认离线；插件输出与 `--sbom` 写入限制在 anchor/tmpdir，修复
+  `__proto__` 原型污染并收紧扫描子进程环境。扫描子进程环境白名单在 Windows 上按**规范化大写键**
+  输出（`PATH` / `SYSTEMROOT`）——此前照抄环境块里的原始大小写（`Path` / `SystemRoot`），
+  令插件 selftest 的「scanner environment preserves PATH/SYSTEMROOT」两项在 Windows 上失败；
+  POSIX 侧保持精确大小写不变。
 
 ### 新增（知识防漂移审计：技能里的每条事实都对着源码核对）
 
@@ -19,8 +48,6 @@
 - `SKILL.md` 新增「这份知识怎么保证是真的」：区分「可机械核对的事实」与「判断经验」，
   并说明字段/数字以运行时为准。
 - 本轮审计结果：0 处悬空引用——197 处规则引用、55 条命令、88 个参数、12 个工具参数全部命中源码。
-
-## [0.8.0] - 2026-11-19
 
 ### 新增（能力可配置：`export const Config`）
 
@@ -55,7 +82,7 @@
   直接发评论（不引入第三方 action，也就没有 SHA 固定问题）。fork PR 无写权限时降级为打进
   job 日志与 Summary，不报错。仅展示、不设门禁。
 - `tests/test_diff.py`：14 项（指纹分类、挪行算"一修一增"、缺指纹回退、表格转义、条数截断、
-  仓库级无行号、CLI 退出码）。测试 399 → 413。
+  仓库级无行号、CLI 退出码）。全量数字见下方「验证与对抗靶场」。
 
 ### 新增（端到端演示仓库 + 双语 README）
 - `demo/orderdesk/`：48 个文件的三栈演示仓库（Python API / React 面板 / Go 网关），
@@ -74,7 +101,37 @@
 - **仪表盘写死「0 个项目 / 0 次扫描」**：`runProgress()` 的 dashboard 分支直接返回
   `projects: 0, scans: 0`，历史库为空时还会谎报「已生成」。现在从 CLI 真实输出解析计数，
   解析不到（历史库为空）就返回错误而不是伪造路径。
-- `selftest.mjs` 为此新增 7 条断言（计数、空账本、趋势措辞三种档位）。测试 394 → 399。
+- `selftest.mjs` 为此新增 7 条断言（计数、空账本、趋势措辞三种档位）。
+
+### 验证与对抗靶场（0.8.0 收口实测）
+
+以下数字都是在本机（Windows / CPython 3.14 / Node）跑出来的，不是估算：
+
+- **全量**：`python -m pytest tests -q` → **534 passed, 6 skipped, 0 failed, 271 subtests passed**。
+  共 47 个测试文件、540 个 `def test_` 用例（`grep '^\s*def test_'` 实测），534 + 6 = 540 对齐。
+- **6 项 skip 全是平台性的，没有一条是逻辑断言被删弱**：
+  - 4 项需要真正可执行的 bash（`tests/adversarial/test_action_hardening.py`：`bash -n` 语法检查
+    与 `extra-args` 端到端执行）。探测方式是 `bash --norc -c 'echo ok'` 必须退出 0 且回显 `ok`，
+    本机的 WSL 残根报 `execvpe(/bin/bash) failed` 退出 1，因此判为不可用；
+  - 2 项是 owner-only 权限位（`test_cache_integrity.py`：缓存/签名密钥、history 的 `0o600`），
+    Windows 的 `st_mode` 不承载 `0o077`，用 `skipIf(os.name != "posix")` 守护。
+- **对抗靶场**：`tests/adversarial/` 共 **18 个文件 / 127 个用例**；落盘靶材 **9 个目录**
+  （`config-bypass`、`env-secret`、`malformed-composer`、`malformed-package`、`normal-secret`、
+  `output-supply`、`pubspec-alias`、`pubspec-flow`、`clean-control`）。
+  新增 `tests/adversarial/test_fixture_matrix.py`（8 个用例 / 24 个子测试）把这 9 个靶材逐个接进回归，
+  断言 SEC-003 / CFG-001 / CFG-002 / MAN-001 / SCP-008 / SCP-009 / AI-015 / AI-020 / VUL-007
+  与 Pub 锚点解析，并要求干净靶材不产生任何可归因到文件的高危及以上判定。
+  `.gitignore` 为 `tests/adversarial/fixtures/env-secret/.env` 加了一条取反（与
+  `mock-repo/.env`、`demo/orderdesk/.env` 同例），否则这个靶材在 clone 后会消失、矩阵测试直接失焦。
+- **修复前必失败的实证**：用 `git worktree add --detach` 在基线 HEAD `d96cd35` 另开一份树，
+  只拷入 `fixtures/` 与上述矩阵测试，同机同解释器运行 → **21 failed, 5 passed**；
+  合并树同一份测试 → **0 failed, 8 passed**。基线上塌掉的是真实缺陷而非环境噪声：
+  `.env` 被整体跳过（SEC-003 归零）、仓库自带 `.provemark.toml` 被无条件信任（只报 IGN-002）、
+  坏清单被静默当成"没有依赖"（无 MAN-001、`ScanStats` 尚无 `reliable` 字段）、
+  Pub 锚头写法解不出任何包。
+- **CI 工作流的离线与注入面是静态断言，不依赖 bash，本机真实通过**：`pr-guard.yml` 的
+  head 扫描与 base-tree 扫描、`provemark.yml` 的 `scan` job 全部补上 `--offline`；
+  run 脚本内不出现 `${{`，`$RUNNER_*` / `$GITHUB_*` 一律包在双引号里，actions 全部固定到 commit SHA。
 
 
 ## [0.7.1] - 2026-11-08

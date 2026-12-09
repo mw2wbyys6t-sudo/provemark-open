@@ -240,14 +240,16 @@ IMPORT_PATTERNS = {
         re.compile(r"^\s*from\s+([A-Za-z_][\w.]*)\s+import\b"),
     ],
     "js": [
-        re.compile(r"""^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]"""),
-        re.compile(r"""^\s*export\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]"""),
+        re.compile(r"""^\s*import\s+['"]([^'"]+)['"]"""),
+        re.compile(r"""^\s*import\s+[^\n'"]*\bfrom\s+['"]([^'"]+)['"]"""),
+        re.compile(r"""^\s*export\s+[^\n'"]*\bfrom\s+['"]([^'"]+)['"]"""),
         re.compile(r"""require\s*\(\s*['"]([^'"]+)['"]\s*\)"""),
         re.compile(r"""^\s*import\s+['"]([^'"]+)['"]"""),
     ],
     "ts": [
-        re.compile(r"""^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]"""),
-        re.compile(r"""^\s*export\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]"""),
+        re.compile(r"""^\s*import\s+['"]([^'"]+)['"]"""),
+        re.compile(r"""^\s*import\s+[^\n'"]*\bfrom\s+['"]([^'"]+)['"]"""),
+        re.compile(r"""^\s*export\s+[^\n'"]*\bfrom\s+['"]([^'"]+)['"]"""),
         re.compile(r"""require\s*\(\s*['"]([^'"]+)['"]\s*\)"""),
     ],
     "go": [

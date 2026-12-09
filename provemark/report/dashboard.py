@@ -13,6 +13,8 @@ import html
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
+from ..history import display_path
+
 SEVERITY_LABELS = {
     "critical": "致命",
     "high": "高危",
@@ -251,7 +253,7 @@ def _overview_rows(projects: list[dict[str, Any]]) -> str:
         grade_color = GRADE_COLORS.get(grade, "#94a3b8")
         rows.append(
             "<tr>"
-            f'<td class="path">{_e(project.get("root", ""))}</td>'
+            f'<td class="path">{_e(project.get("display_root") or display_path(project.get("root", "")))}</td>'
             f'<td><strong>{_e(_fmt_score(current.get("score")))}</strong></td>'
             f'<td><span class="grade" style="background:rgba(255,255,255,.06);color:{grade_color}">{_e(grade or "—")}</span></td>'
             f"<td>{_count_chips(counts)}</td>"
@@ -314,7 +316,7 @@ def _project_panel(project: dict[str, Any], *, now: datetime) -> str:
     )
     return (
         '<section class="panel">'
-        f'<h2>{_e(project.get("root", ""))}</h2>'
+        f'<h2>{_e(project.get("display_root") or display_path(project.get("root", "")))}</h2>'
         f'<div class="kpis" style="margin-top:14px">{kpis}</div>'
         '<div class="grid">'
         f'<figure><h3>分数时间线</h3>{_score_chart(series)}'
@@ -339,7 +341,7 @@ def render_dashboard(report: dict[str, Any], *, title: str = "Provemark 进度")
     body = (
         f'<div class="wrap">'
         f"<header><h1>{_e(title)}</h1>"
-        f'<div class="meta">生成于 {_e(_fmt_ts(generated))} · 历史库 {_e(report.get("history_path", ""))}</div></header>'
+        f'<div class="meta">生成于 {_e(_fmt_ts(generated))} · 历史库 {_e(display_path(report.get("history_path", "")))}</div></header>'
         f'<section class="kpis">{_kpis(report)}</section>'
         f'<section class="panel"><h2>跨项目总览</h2>'
         f'<table>{_overview_rows(projects)}</table></section>'

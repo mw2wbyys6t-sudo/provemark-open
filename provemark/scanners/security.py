@@ -117,7 +117,7 @@ def _code_findings(ctx: Context, info, lang: str) -> list:
         if not mask[index]:
             continue
         stripped = line.strip()
-        if not stripped or len(line) > 2000:
+        if not stripped:
             continue
         for rule in rules.SECURITY_PATTERNS:
             languages = rule["languages"]  # type: ignore[assignment]

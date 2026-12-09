@@ -18,6 +18,47 @@ export const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..
 export const PYTHON_ROOT = join(PACKAGE_ROOT, 'python');
 export const MIN_PYTHON = { major: 3, minor: 11 };
 const IS_WIN = process.platform === 'win32';
+const SCANNER_ENV_KEYS = new Set([
+  'PATH',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'USER',
+  'USERNAME',
+  'LOGNAME',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'XDG_CACHE_HOME',
+  'XDG_CONFIG_HOME',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'SYSTEMROOT',
+  'SYSTEMDRIVE',
+  'WINDIR',
+  'COMSPEC',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'FTP_PROXY',
+  'NO_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'REQUESTS_CA_BUNDLE',
+  'CURL_CA_BUNDLE',
+  'NO_COLOR',
+  'CI',
+  'LD_LIBRARY_PATH',
+  'DYLD_LIBRARY_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'REPOSENTINEL_CACHE_DIR',
+]);
 
 const resolved = { value: null };
 
@@ -106,7 +147,7 @@ export function resolvePython() {
   if (python === null) {
     for (const [cmd, prefix] of IS_WIN
       ? [['python3', []], ['python', []], ['py', ['-3']]]
-      : [['python3', []], ['python', []]]) {
+      : [['python3.12', []], ['python3.11', []], ['python3', []], ['python', []]]) {
       python = accept(cmd, prefix, probe(cmd, prefix));
       if (python !== null) break;
     }
@@ -150,8 +191,19 @@ export function pythonStatus({ refresh = false, ttlMs = 60_000 } = {}) {
 }
 
 export function scannerEnv(extra = {}) {
+  const env = {};
+  // Windows env names are case-insensitive but case-preserving: the block often
+  // stores `Path`/`SystemRoot`. Emit the canonical uppercase spelling there so
+  // consumers (and tests) see one deterministic key; POSIX keeps exact case.
+  const upperCase = process.platform === 'win32';
+  for (const [key, value] of Object.entries(process.env)) {
+    const normalized = key.toUpperCase();
+    if (SCANNER_ENV_KEYS.has(normalized) || normalized.startsWith('PROVEMARK_')) {
+      env[upperCase ? normalized : key] = value;
+    }
+  }
   return {
-    ...process.env,
+    ...env,
     PYTHONPATH: [PYTHON_ROOT, process.env.PYTHONPATH].filter(Boolean).join(delimiter),
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',

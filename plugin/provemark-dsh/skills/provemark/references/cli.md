@@ -1,4 +1,4 @@
-# Provemark CLI 参考（v0.4.0）
+# Provemark CLI 参考（v0.8.0）
 
 调用形式：`node "<PM>\bin\provemark.mjs" <子命令> [参数]`。
 等价形式：`$env:PYTHONPATH="<PM>\python"; python -P -B -m provemark <子命令> [参数]`。

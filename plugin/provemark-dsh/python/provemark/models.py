@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,10 +32,55 @@ CATEGORIES = {
 }
 
 _WS = re.compile(r"\s+")
+_WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _normalize(text: str, limit: int = 160) -> str:
     return _WS.sub(" ", text.strip())[:limit]
+
+
+def portable_path(path: str) -> str:
+    """Return a report-safe relative path without host-specific directories."""
+    text = str(path or "").replace("\\", "/")
+    if not text:
+        return ""
+    if text.startswith("//") or text.startswith("/") or _WINDOWS_ABSOLUTE.match(text):
+        text = posixpath.basename(text.rstrip("/"))
+    normalized = posixpath.normpath(text)
+    if normalized in (".", ""):
+        return ""
+    if normalized == ".." or normalized.startswith("../"):
+        normalized = posixpath.basename(normalized)
+    return normalized[2:] if normalized.startswith("./") else normalized
+
+
+def _mask_detail(value: Any) -> Any:
+    from .rules.secrets import mask_sensitive
+
+    if isinstance(value, str):
+        return mask_sensitive(value)
+    if isinstance(value, list):
+        return [_mask_detail(item) for item in value]
+    if isinstance(value, tuple):
+        return [_mask_detail(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            _mask_detail(str(key)): _mask_detail(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def safe_reference(value: str) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return ""
+    from .rules.secrets import mask_sensitive
+
+    return mask_sensitive(text)
 
 
 @dataclass
@@ -59,9 +106,28 @@ class Finding:
         if self.category not in CATEGORIES:
             raise ValueError(f"unknown category: {self.category}")
         self.confidence = max(0.0, min(1.0, float(self.confidence)))
+        raw_evidence = self.evidence
+        raw_path = self.path.replace("\\", "/")
+        seed = "|".join(
+            [self.rule_id, raw_path, _normalize(raw_evidence or self.message)]
+        )
+        self._fingerprint_cache = hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
+        from .rules.secrets import mask_sensitive
+
+        self.path = portable_path(mask_sensitive(self.path))
+        self.title = mask_sensitive(str(self.title))
+        self.message = mask_sensitive(str(self.message))
+        self.remediation = mask_sensitive(str(self.remediation))
+        self.reference = safe_reference(self.reference)
+        self.detail = _mask_detail(self.detail)
+        if self.evidence:
+            self.evidence = mask_sensitive(str(self.evidence))
 
     @property
     def fingerprint(self) -> str:
+        cached = getattr(self, "_fingerprint_cache", "")
+        if cached:
+            return cached
         seed = "|".join(
             [self.rule_id, self.path.replace("\\", "/"), _normalize(self.evidence or self.message)]
         )
@@ -106,6 +172,16 @@ class Package:
     indirect: bool = False
     lookup_name: str = ""
     pinned_by_parent: bool = False
+
+    def __post_init__(self) -> None:
+        from .rules.secrets import mask_sensitive
+
+        self.name = mask_sensitive(str(self.name))
+        self.version = mask_sensitive(str(self.version))
+        self.declared = mask_sensitive(str(self.declared))
+        self.locator = mask_sensitive(str(self.locator))
+        self.lookup_name = mask_sensitive(str(self.lookup_name))
+        self.manifest = portable_path(mask_sensitive(self.manifest))
 
     @property
     def ref(self) -> str:
@@ -163,6 +239,14 @@ class ScanStats:
     duration_s: float = 0.0
     network_used: bool = False
     notes: list[str] = field(default_factory=list)
+    reliable: bool = True
+    truncated_files: int = 0
+    skipped_large_files: int = 0
+    skipped_symlinks: int = 0
+    manifest_failures: int = 0
+
+    def __post_init__(self) -> None:
+        self.notes = SafeNoteList(self.notes)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -174,7 +258,28 @@ class ScanStats:
             "duration_s": round(self.duration_s, 2),
             "network_used": self.network_used,
             "notes": self.notes,
+            "reliable": self.reliable,
+            "truncated_files": self.truncated_files,
+            "skipped_large_files": self.skipped_large_files,
+            "skipped_symlinks": self.skipped_symlinks,
+            "manifest_failures": self.manifest_failures,
         }
+
+
+class SafeNoteList(list[str]):
+    def __init__(self, values: Any = ()) -> None:
+        super().__init__()
+        for value in values:
+            self.append(value)
+
+    def append(self, value: str) -> None:
+        from .rules.secrets import mask_sensitive
+
+        super().append(mask_sensitive(str(value)))
+
+    def extend(self, values: Any) -> None:
+        for value in values:
+            self.append(value)
 
 
 @dataclass
@@ -188,6 +293,7 @@ class ScanResult:
     packages: list[Package] = field(default_factory=list)
     scanned_at: str = ""
     tool_version: str = __version__
+    scanner_failures: list[dict[str, str]] = field(default_factory=list)
 
     def sorted_findings(self) -> list[Finding]:
         return sorted(
@@ -211,8 +317,9 @@ class ScanResult:
         return {
             "tool": "provemark",
             "version": self.tool_version,
-            "root": self.root,
+            "root": ".",
             "scanned_at": self.scanned_at,
+            "scanner_failures": self.scanner_failures,
             "score": self.score.to_dict() if self.score else None,
             "stats": self.stats.to_dict(),
             "counts": {

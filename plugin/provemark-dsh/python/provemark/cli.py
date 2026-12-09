@@ -43,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="低于该置信度的问题不参与门禁（默认为策略文件里的值）",
     )
     scan.add_argument("--offline", action="store_true", help="不访问网络（跳过漏洞与依赖许可证查询）")
+    scan.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="扫描器失败时仍按已检出问题判定门禁（默认失败即阻断，不完整结果不等于干净）",
+    )
     scan.add_argument("--staged", action="store_true", help="只扫描 Git 暂存区（用于 pre-commit）")
     scan.add_argument("--only", help="只运行指定扫描器，逗号分隔")
     scan.add_argument("--skip", help="跳过指定扫描器，逗号分隔")
@@ -50,6 +55,11 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--quiet", action="store_true", help="只输出一行摘要")
     scan.add_argument("--no-color", action="store_true", help="关闭颜色")
     scan.add_argument("--config", help="指定策略文件")
+    scan.add_argument(
+        "--trust-repo-config",
+        action="store_true",
+        help="信任仓库内自动发现的配置（默认只允许收紧项；显式 --config 始终受信任）",
+    )
     scan.add_argument("--ai-prompt", metavar="FILE", help="生成可交给 AI 代理的修复指令文件")
     scan.add_argument("--test-command", default="", help="写入修复指令的验证命令，如 pytest -q")
     scan.add_argument(
@@ -215,9 +225,13 @@ def _warn_legacy_config(config) -> None:
         )
 
 
-def _load(path: Path, config_path: str | None):
-    explicit = Path(config_path).expanduser() if config_path else None
-    config = load_config(path, explicit)
+def _load(path: Path, config_path: str | None, trust_repo_config: bool = False):
+    cli_config = bool(config_path)
+    selected_path = config_path or os.environ.get("PROVEMARK_CONFIG")
+    explicit = Path(selected_path).expanduser() if selected_path else None
+    config = load_config(path, explicit, trust_repo_config=trust_repo_config)
+    if selected_path and not cli_config:
+        config.config_source = "environment"
     _warn_legacy_config(config)
     return config
 
@@ -232,7 +246,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
     if unsafe is not None:
         return unsafe
     try:
-        config = _load(root, args.config)
+        config = _load(
+            root,
+            args.config,
+            trust_repo_config=getattr(args, "trust_repo_config", False),
+        )
     except ConfigError as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
@@ -321,7 +339,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
         print(f"请确认目标路径可写、父目录存在：{target}", file=sys.stderr)
         return 2
 
-    return 1 if gate_failed(result, fail_on, min_confidence) else 0
+    if args.allow_partial:
+        failed = gate_failed(result, fail_on, min_confidence, allow_partial=True)
+    else:
+        failed = gate_failed(result, fail_on, min_confidence)
+    return 1 if failed else 0
 
 
 def _record_history(result, *, source: str, mode: str, path: str | None) -> None:

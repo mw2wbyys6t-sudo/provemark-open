@@ -36,7 +36,7 @@ def context_for(root: Path):
     from provemark.scanners import deps, files as files_scanner
     from provemark.scanners.base import Context
 
-    config = load_config(root)
+    config = load_config(root, trust_repo_config=True)
     collected, _ = files_scanner.collect_files(root, config)
     return Context(
         root=root,

@@ -4,6 +4,7 @@ import html
 from pathlib import Path
 
 from ..models import CATEGORIES, SEVERITIES, SEVERITY_LABEL, ScanResult
+from ..rules.secrets import mask_sensitive
 
 CSS = """
 *,*::before,*::after{box-sizing:border-box}
@@ -194,7 +195,7 @@ def render(result: ScanResult) -> str:
     grade = score.grade if score else "-"
     counts = result.counts_by_severity()
     ordered = result.sorted_findings()
-    repo_name = Path(result.root).name or result.root
+    repo_name = mask_sensitive(Path(result.root).name or result.root)
     reliability = "" if not score or score.reliable else "数据不完整，分数仅供参考"
 
     chips = "".join(
@@ -232,9 +233,21 @@ def render(result: ScanResult) -> str:
     body = (
         '<header class="top"><div class="brand"><span class="logo">◈</span>Provemark'
         f'<span class="ver">v{_e(result.tool_version)}</span></div>'
-        f'<div class="meta"><code>{_e(result.root)}</code><span>·</span><span>{_e(result.scanned_at)}</span></div>'
+        '<div class="meta"><code>.</code><span>·</span>'
+        f'<span>{_e(result.scanned_at)}</span></div>'
         "</header>"
-        '<section class="hero">'
+        + (
+            '<section class="card" style="border-color:#facc15;margin:18px 0;padding:16px">'
+            '<strong>⚠ 扫描不完整，不能视为“未发现风险”</strong><p>'
+            + _e("、".join(
+                f"{item.get('scanner', '?')}({item.get('error_type', 'Error')})"
+                for item in result.scanner_failures
+            ))
+            + "</p><p>默认门禁按失败处理；只有显式 --allow-partial 才按已检出问题继续判定。</p></section>"
+            if result.scanner_failures
+            else ""
+        )
+        + '<section class="hero">'
         f'<div class="card score-card">{_ring(total, grade)}</div>'
         '<div class="card summary">'
         f"<h1>{_e(repo_name)} 的仓库体检结果</h1>"

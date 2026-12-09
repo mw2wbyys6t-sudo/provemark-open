@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import re
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -15,6 +17,7 @@ QUERY_TTL = 6 * 3600
 DETAIL_TTL = 30 * 24 * 3600
 MAX_DETAIL_FETCH = 400
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
+SAFE_VULN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 SEVERITY_MAP = {
     "CRITICAL": "critical",
     "HIGH": "high",
@@ -40,6 +43,11 @@ REMEDIATION = {
     "vcpkg": "执行 vcpkg upgrade {name}（目标 {target}）。",
     "GitHub Actions": "把该 Action 固定到修复后的 commit SHA，并同步 workflow。",
 }
+
+
+def _cache_key(root: str, kind: str, identity: str) -> str:
+    scope = hashlib.sha256(str(root).encode("utf-8", errors="replace")).hexdigest()[:16]
+    return f"osv:{kind}:v2:api.osv.dev:{scope}:{identity}"
 
 
 def _chunks(items: list[Package], size: int = 200) -> list[list[Package]]:
@@ -87,12 +95,20 @@ def _fixed_versions(detail: dict[str, Any], package: Package) -> list[str]:
 
 
 def _detail(ctx: Context, vuln_id: str) -> dict[str, Any] | None:
-    key = f"osv:detail:{vuln_id}"
-    cached = ctx.cache.get(key, DETAIL_TTL)
+    if not SAFE_VULN_ID.fullmatch(vuln_id):
+        ctx.note("OSV 漏洞 ID 含非法字符，已跳过详情查询")
+        return None
+    key = _cache_key(str(ctx.root), "detail", vuln_id)
+    cached = ctx.cache.get(key, DETAIL_TTL, expected_type=dict)
     if isinstance(cached, dict):
         return cached
     try:
-        data = http_json(f"{OSV_VULN}{vuln_id}", timeout=ctx.config.timeout, retries=1)
+        data = http_json(
+            f"{OSV_VULN}{urllib.parse.quote(vuln_id, safe='')}",
+            timeout=ctx.config.timeout,
+            retries=1,
+            allowed_hosts=ctx.config.network_allowed_hosts,
+        )
     except NetworkError:
         ctx.network_failed = True
         return None
@@ -110,7 +126,13 @@ def _query_batch(ctx: Context, packages: list[Package]) -> dict[str, list[str]]:
         if package.version
     ]
     try:
-        data = http_json(OSV_QUERY, {"queries": queries}, timeout=ctx.config.timeout, retries=1)
+        data = http_json(
+            OSV_QUERY,
+            {"queries": queries},
+            timeout=ctx.config.timeout,
+            retries=1,
+            allowed_hosts=ctx.config.network_allowed_hosts,
+        )
     except NetworkError as exc:
         ctx.network_failed = True
         ctx.note(f"OSV 查询失败，漏洞数据不完整：{exc}")
@@ -122,10 +144,10 @@ def _query_batch(ctx: Context, packages: list[Package]) -> dict[str, list[str]]:
     for package, result in zip(packages, data.get("results") or []):
         vulns = (result or {}).get("vulns") or []
         if not vulns:
-            ctx.cache.set(f"osv:query:{package.key}", [])
+            ctx.cache.set(_cache_key(str(ctx.root), "query", package.key), [])
             continue
         ids = [str(v.get("id")) for v in vulns if v.get("id")]
-        ctx.cache.set(f"osv:query:{package.key}", ids)
+        ctx.cache.set(_cache_key(str(ctx.root), "query", package.key), ids)
         results[package.key] = ids
     return results
 
@@ -210,8 +232,9 @@ def scan(ctx: Context) -> list[Finding]:
     pending: list[Package] = []
     cache_hits = 0
     for package in candidates:
-        cached = ctx.cache.get(f"osv:query:{package.key}", QUERY_TTL)
-        if isinstance(cached, list):
+        cache_key = _cache_key(str(ctx.root), "query", package.key)
+        cached = ctx.cache.get(cache_key, QUERY_TTL, expected_type=list)
+        if isinstance(cached, list) and all(isinstance(item, str) for item in cached):
             ids_by_package[package.key] = [str(item) for item in cached]
             cache_hits += 1
         else:

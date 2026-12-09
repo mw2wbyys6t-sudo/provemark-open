@@ -54,7 +54,7 @@ class EngineTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def scan(self, **kwargs):
-        config = load_config(self.root)
+        config = load_config(self.root, trust_repo_config=True)
         return run_scan(self.root, config, offline=True, **kwargs)
 
     def test_finds_expected_categories(self) -> None:
@@ -136,7 +136,8 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(document["runs"][0]["tool"]["driver"]["name"], "Provemark")
             if fmt == "html":
                 self.assertIn("<!doctype html>", content)
-                self.assertIn(result.root, content)
+                self.assertNotIn(result.root, content)
+                self.assertIn("<code>.</code>", content)
 
     def test_ai_prompt_lists_constraints(self) -> None:
         result = self.scan()

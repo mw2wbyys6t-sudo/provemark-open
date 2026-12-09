@@ -142,6 +142,10 @@ GENERIC_ASSIGNMENT = re.compile(
     r"signing[_-]?secret)\b\s*[:=]\s*"
     r"['\"](?P<value>[^'\"\n]{12,})['\"]"
 )
+USERINFO_ASSIGNMENT = re.compile(
+    r"\b[A-Za-z0-9._~-]{2,40}:[^\s/@]{6,}@[A-Za-z0-9.-]+"
+)
+CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff]")
 
 PLACEHOLDER_TOKENS = (
     "example",
@@ -202,3 +206,37 @@ def mask(value: str) -> str:
     if len(cleaned) <= 8:
         return cleaned[:2] + "****"
     return f"{cleaned[:4]}****{cleaned[-4:]}"
+
+
+def mask_sensitive(value: str) -> str:
+    """Redact credentials embedded in an otherwise unrelated source snippet."""
+    cleaned = CONTROL_CHARACTERS.sub("", str(value or ""))
+    if not cleaned:
+        return cleaned
+    for rule in SECRET_RULES:
+        pattern = rule.get("pattern")
+        if pattern is None:
+            continue
+
+        def replace_match(match: re.Match[str]) -> str:
+            text = match.group(0)
+            return text if "****" in text else mask(text)
+
+        cleaned = pattern.sub(replace_match, cleaned)
+
+    def replace_assignment(match: re.Match[str]) -> str:
+        original = match.group(0)
+        secret = match.group("value")
+        if "****" in secret:
+            return original
+        start = match.start("value") - match.start(0)
+        end = match.end("value") - match.start(0)
+        return original[:start] + mask(secret) + original[end:]
+
+    cleaned = GENERIC_ASSIGNMENT.sub(replace_assignment, cleaned)
+
+    def replace_userinfo(match: re.Match[str]) -> str:
+        text = match.group(0)
+        return text if "****" in text else mask(text)
+
+    return USERINFO_ASSIGNMENT.sub(replace_userinfo, cleaned)

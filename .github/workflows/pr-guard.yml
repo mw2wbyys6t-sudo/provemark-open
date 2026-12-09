@@ -33,7 +33,7 @@ jobs:
       - name: Scan PR head
         run: |
           set -euo pipefail
-          provemark scan . --fail-on none --no-history \
+          provemark scan . --offline --fail-on none --no-history \
             -f json -o "$RUNNER_TEMP/head.json" --quiet || true
 
       - name: Checkout base
@@ -45,7 +45,7 @@ jobs:
       - name: Scan base
         run: |
           set -euo pipefail
-          provemark scan base-tree --fail-on none --no-history \
+          provemark scan base-tree --offline --fail-on none --no-history \
             -f json -o "$RUNNER_TEMP/base.json" --quiet || true
 
       - name: Build comparison

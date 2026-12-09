@@ -23,7 +23,7 @@ def write(root: Path, rel: str, content: str) -> None:
 
 
 def build_context(root: Path) -> Context:
-    config = load_config(root)
+    config = load_config(root, trust_repo_config=True)
     collected, _ = files_scanner.collect_files(root, config)
     return Context(
         root=root,

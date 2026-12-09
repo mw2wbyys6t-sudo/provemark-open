@@ -160,7 +160,7 @@ expires = "2099-01-01"
 """,
             encoding="utf-8",
         )
-        config = load_config(self.root)
+        config = load_config(self.root, trust_repo_config=True)
         self.assertEqual(config.project_kind, "app")
         self.assertEqual(config.fail_on, "critical")
         self.assertEqual(config.license_policy.deny, ["GPL-3.0-only"])
@@ -179,7 +179,7 @@ expires = "2099-01-01"
             '[[ignore]]\nrule = "SCP-007"\nreason = "临时"\nexpires = "2020-01-01"\n',
             encoding="utf-8",
         )
-        config = load_config(self.root)
+        config = load_config(self.root, trust_repo_config=True)
         self.assertTrue(config.ignore[0].is_expired())
 
     def test_exclude_patterns(self) -> None:

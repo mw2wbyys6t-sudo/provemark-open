@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -37,6 +39,18 @@ DEFAULT_MAX_PER_ROOT = 400
 DEFAULT_KEEP_DAYS = 400
 DEFAULT_DEDUPE_SECONDS = 3600
 SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
+_WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def display_path(value: Any) -> str:
+    """Strip host-specific directory prefixes from values shown in reports."""
+    from .rules.secrets import mask_sensitive
+
+    original = str(value or "")
+    text = mask_sensitive(original).replace("\\", "/")
+    if text.startswith("/") or text.startswith("//") or _WINDOWS_ABSOLUTE.match(original):
+        return Path(text.rstrip("/")).name or "."
+    return text
 
 
 def default_history_path() -> Path:
@@ -111,6 +125,10 @@ def record_from_scan(
         "source": source,
         "duration_ms": int(round(float(getattr(stats, "duration_s", 0.0) or 0.0) * 1000)),
         "suppressed": len(getattr(result, "suppressed", []) or []),
+        "scanner_failures": list(getattr(result, "scanner_failures", []) or []),
+        "manifest_failures": int(getattr(stats, "manifest_failures", 0) or 0)
+        if stats is not None
+        else 0,
         "findings": findings,
     }
 
@@ -128,6 +146,10 @@ def is_duplicate(previous: dict[str, Any] | None, record: dict[str, Any], window
     if previous.get("counts") != record.get("counts"):
         return False
     if _fingerprint_set(previous) != _fingerprint_set(record):
+        return False
+    if previous.get("scanner_failures", []) != record.get("scanner_failures", []):
+        return False
+    if int(previous.get("manifest_failures", 0) or 0) != int(record.get("manifest_failures", 0) or 0):
         return False
     before = parse_ts(previous.get("ts"))
     after = parse_ts(record.get("ts"))
@@ -153,6 +175,11 @@ def load_history(path: Path | None = None) -> list[dict[str, Any]]:
                 except json.JSONDecodeError:
                     continue  # a torn line must not sink the whole ledger
                 if isinstance(record, dict) and record.get("root") and record.get("ts"):
+                    findings = record.get("findings")
+                    if findings is not None and not isinstance(findings, list):
+                        continue
+                    if isinstance(findings, list):
+                        record["findings"] = [item for item in findings if isinstance(item, dict)]
                     records.append(record)
     except OSError:
         return []
@@ -162,7 +189,7 @@ def load_history(path: Path | None = None) -> list[dict[str, Any]]:
 
 def _write_history(records: list[dict[str, Any]], path: Path) -> bool:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             "w", encoding="utf-8", dir=path.parent, delete=False, suffix=".tmp"
         ) as handle:
@@ -170,6 +197,7 @@ def _write_history(records: list[dict[str, Any]], path: Path) -> bool:
                 handle.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
             temp_path = Path(handle.name)
         temp_path.replace(path)
+        os.chmod(path, 0o600)
         return True
     except OSError:
         return False
@@ -186,16 +214,50 @@ def append_record(
 ) -> dict[str, Any] | None:
     """Append one record; returns it, or None when it was a duplicate/no-op."""
     target = path or default_history_path()
-    records = load_history(target)
-    root = str(record.get("root", ""))
-    same_root = [item for item in records if item.get("root") == root]
-    previous = same_root[-1] if same_root else None
-    if is_duplicate(previous, record, dedupe_seconds):
-        return None
-    records.append(record)
-    kept = _rotate(records, max_total=max_total, max_per_root=max_per_root, keep_days=keep_days)
-    _write_history(kept, target)
-    return record
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _history_lock(target):
+        records = load_history(target)
+        root = str(record.get("root", ""))
+        same_root = [item for item in records if item.get("root") == root]
+        previous = same_root[-1] if same_root else None
+        if is_duplicate(previous, record, dedupe_seconds):
+            return None
+        records.append(record)
+        kept = _rotate(records, max_total=max_total, max_per_root=max_per_root, keep_days=keep_days)
+        _write_history(kept, target)
+        return record
+
+
+@contextmanager
+def _history_lock(target: Path):
+    lock_path = target.with_name(target.name + ".lock")
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            if not handle.read(1):
+                handle.write("\0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _rotate(
@@ -245,7 +307,7 @@ def project_progress(events: list[dict[str, Any]], *, now: datetime | None = Non
     """Lifecycle + timeline for one project (events must be chronological)."""
     moment = now or utc_now()
     if not events:
-        return {"root": "", "scans": 0, "series": [], "open": [], "empty": True}
+        return {"root": "", "display_root": "", "scans": 0, "series": [], "open": [], "empty": True}
     first = events[0]
     last = events[-1]
     root = str(last.get("root", ""))
@@ -268,7 +330,7 @@ def project_progress(events: list[dict[str, Any]], *, now: datetime | None = Non
                     "fingerprint": fingerprint,
                     "rule": str(item.get("r", "")),
                     "severity": str(item.get("s", "")),
-                    "path": str(item.get("p", "")),
+                    "path": display_path(str(item.get("p", ""))),
                     "first_ts": ts,
                     "last_ts": ts,
                     "fixed_ts": "",
@@ -322,10 +384,13 @@ def project_progress(events: list[dict[str, Any]], *, now: datetime | None = Non
     previous_event = events[-2] if len(events) > 1 else None
     return {
         "root": root,
+        "display_root": display_path(root),
         "scans": len(events),
         "first_ts": str(first.get("ts", "")),
         "last_ts": str(last.get("ts", "")),
         "current": _snapshot(last),
+        "scanner_failures": list(last.get("scanner_failures", []) or []),
+        "manifest_failures": int(last.get("manifest_failures", 0) or 0),
         "baseline": _snapshot(first),
         "previous": _snapshot(previous_event) if previous_event else None,
         "delta_score": (current_score - baseline_score)

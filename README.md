@@ -16,7 +16,7 @@
 <a href="https://github.com/mw2wbyys6t-sudo/provemark-open/actions/workflows/provemark.yml">
   <img src="https://github.com/mw2wbyys6t-sudo/provemark-open/actions/workflows/provemark.yml/badge.svg?branch=main" alt="CI" />
 </a>
-<img src="https://img.shields.io/badge/release-v0.7.1-6366f1?style=flat-square" alt="release" />
+<img src="https://img.shields.io/badge/release-v0.8.0-6366f1?style=flat-square" alt="release" />
 <img src="https://img.shields.io/badge/rules-118-10b981?style=flat-square" alt="rules" />
 <img src="https://img.shields.io/badge/ecosystems-19-0ea5e9?style=flat-square" alt="ecosystems" />
 <img src="https://img.shields.io/badge/tests-399%20passed-22c55e?style=flat-square" alt="tests" />
@@ -652,7 +652,7 @@ provemark vendored   # 生成 VENDORED.md：目录 / 许可证 / 上游 / Commit
 终端摘要（默认）：
 
 ```text
-  Provemark v0.4.0   /path/to/repo
+  Provemark v0.8.0   /path/to/repo
   ──────────────────────────────────────────────────────────────────────────
   分数 68 / 100   等级 D
   502 个文件 · 709 个依赖 · 4.0s · 联网
@@ -869,7 +869,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: <你的用户名>/provemark/action@v0.4.0
+      - uses: <你的用户名>/provemark/action@v0.8.0
         with:
           fail-on: high          # 默认值
           min-confidence: "0.5"  # 默认值：低置信度问题不阻断

@@ -4,7 +4,6 @@ import contextlib
 import datetime as dt
 import json
 import shutil
-import subprocess
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,8 +11,10 @@ from pathlib import Path
 from . import __version__
 from .config import DEFAULT_CONFIG_TEMPLATE, Config, find_config_file
 from .models import ScanResult
+from .net import NetworkError, http_text
 from .rules import license_data
 from .rules.license_texts import APACHE2_TEXT
+from .scanners import vcs
 
 LICENSE_FILE_NAMES = ("LICENSE", "LICENSE.md", "LICENSE.txt", "LICENCE", "COPYING")
 
@@ -231,18 +232,8 @@ class Action:
 
 
 def git_user(root: Path) -> str:
-    try:
-        completed = subprocess.run(
-            ["git", "config", "user.name"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return completed.stdout.strip() if completed.returncode == 0 else ""
+    output = vcs.run_git(root, ["config", "user.name"], timeout=10)
+    return output.strip() if output is not None else ""
 
 
 def fetch_license_text(spdx: str, timeout: float = 20.0) -> str:
@@ -250,12 +241,8 @@ def fetch_license_text(spdx: str, timeout: float = 20.0) -> str:
     if not url:
         return ""
     try:
-        import urllib.request
-
-        request = urllib.request.Request(url, headers={"User-Agent": f"provemark/{__version__}"})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read().decode("utf-8", errors="replace")
-    except Exception:
+        return http_text(url, timeout=timeout)
+    except NetworkError:
         return ""
 
 

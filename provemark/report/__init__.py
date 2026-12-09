@@ -40,7 +40,7 @@ def render(result: ScanResult, fmt: str, *, verbose: bool = False) -> str:
 
 def dump(result: ScanResult, fmt: str, path: str, *, verbose: bool = False) -> None:
     content = render(result, fmt, verbose=verbose)
-    with open(path, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8", errors="replace") as handle:
         handle.write(content if content.endswith("\n") else content + "\n")
 
 

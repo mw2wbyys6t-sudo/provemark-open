@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import CATEGORIES, SEVERITY_LABEL, ScanResult
+from .markdown import cell, code
 
 MAX_TASKS = 60
 
@@ -14,7 +15,7 @@ def render(result: ScanResult, *, test_command: str = "") -> str:
     lines: list[str] = []
     lines.append("# Provemark 修复任务")
     lines.append("")
-    lines.append(f"仓库：`{result.root}`")
+    lines.append("仓库：`.`")
     lines.append(f"扫描时间：{result.scanned_at}")
     if result.score:
         lines.append(f"当前分数：{result.score.total} / 100（等级 {result.score.grade}）")
@@ -36,19 +37,19 @@ def render(result: ScanResult, *, test_command: str = "") -> str:
         location = finding.path + (f":{finding.line}" if finding.line else "")
         lines.append(
             f"### {index}. [{SEVERITY_LABEL[finding.severity]}][{CATEGORIES[finding.category]}] "
-            f"{finding.title}"
+            f"{cell(finding.title)}"
         )
         lines.append("")
         if location:
-            lines.append(f"- 位置：`{location}`")
-        lines.append(f"- 规则：`{finding.rule_id}`")
+            lines.append(f"- 位置：{code(location)}")
+        lines.append(f"- 规则：{code(finding.rule_id)}")
         if finding.evidence:
-            lines.append(f"- 现状：`{finding.evidence}`")
-        lines.append(f"- 说明：{finding.message}")
+            lines.append(f"- 现状：{code(finding.evidence)}")
+        lines.append(f"- 说明：{cell(finding.message)}")
         if finding.remediation:
-            lines.append(f"- 期望：{finding.remediation}")
+            lines.append(f"- 期望：{cell(finding.remediation)}")
         if finding.reference:
-            lines.append(f"- 参考：{finding.reference}")
+            lines.append(f"- 参考：{cell(finding.reference)}")
         lines.append("- 完成判定：该问题在重新扫描时不再出现，且相关测试通过。")
         lines.append("")
 

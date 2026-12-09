@@ -351,7 +351,7 @@ def scan(ctx: Context) -> list:
         has_emails = False
 
         for lineno, line in enumerate(info.lines, start=1):
-            if not line or len(line) > 4000:
+            if not line:
                 continue
             if emitted >= MAX_FINDINGS_PER_FILE:
                 break

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -224,6 +225,8 @@ def _is_skip_dir(name: str) -> bool:
 
 @dataclass
 class FileInfo:
+    """A collected file whose lines remain complete when ``truncated`` is set."""
+
     path: Path
     rel: str
     size: int
@@ -245,6 +248,20 @@ class FileInfo:
     def text(self) -> str:
         return "\n".join(self.lines)
 
+    @property
+    def line_count(self) -> int:
+        return len(self.lines)
+
+
+class CollectedFiles(list[FileInfo]):
+    def __init__(self, items: Iterable[FileInfo] = ()) -> None:
+        super().__init__(items)
+        self.skipped_large_files: list[str] = []
+        self.skipped_symlinks: list[str] = []
+        self.truncated_files: list[str] = []
+        self.skipped_large_count = 0
+        self.max_files_exceeded = False
+
 
 def _looks_binary(path: Path) -> bool:
     try:
@@ -257,11 +274,30 @@ def _looks_binary(path: Path) -> bool:
     return False
 
 
-def collect_files(root: Path, config: Config) -> tuple[list[FileInfo], list[str]]:
-    files: list[FileInfo] = []
+def collect_files(root: Path, config: Config) -> tuple[CollectedFiles, list[str]]:
+    root_real = root.resolve()
+    files = CollectedFiles()
     notes: list[str] = []
-    skipped_large = 0
     count = 0
+
+    def finish_notes() -> list[str]:
+        if files.skipped_large_files:
+            notes.append(
+                f"{files.skipped_large_count} 个超过体积上限的文件未扫描："
+                + ", ".join(files.skipped_large_files)
+            )
+        if files.skipped_symlinks:
+            notes.append(
+                f"{len(files.skipped_symlinks)} 个符号链接越界或无法解析，已跳过："
+                + ", ".join(files.skipped_symlinks)
+            )
+        if files.truncated_files:
+            notes.append(
+                f"{len(files.truncated_files)} 个文件超过 20000 行，已完整保留行内容并标记："
+                + ", ".join(files.truncated_files)
+            )
+        return list(dict.fromkeys(notes))
+
     for dirpath, dirnames, filenames in os.walk(root):
         current = Path(dirpath)
         rel_dir = current.relative_to(root).as_posix()
@@ -277,16 +313,26 @@ def collect_files(root: Path, config: Config) -> tuple[list[FileInfo], list[str]
                 continue
             path = current / filename
             try:
-                stat = path.stat()
+                resolved_path = path.resolve(strict=True)
+                if not resolved_path.is_relative_to(root_real):
+                    files.skipped_symlinks.append(rel)
+                    continue
+            except (OSError, RuntimeError):
+                if path.is_symlink():
+                    files.skipped_symlinks.append(rel)
+                continue
+            try:
+                stat = resolved_path.stat()
             except OSError:
                 continue
-            if not path.is_file():
+            if not resolved_path.is_file():
                 continue
             suffix = path.suffix.lower()
             if suffix in BINARY_SUFFIXES:
                 continue
             if stat.st_size > config.max_file_bytes:
-                skipped_large += 1
+                files.skipped_large_count += 1
+                files.skipped_large_files.append(rel)
                 continue
             if suffix not in TEXT_SUFFIXES and filename not in (".env", "Dockerfile", "Makefile"):
                 continue
@@ -295,24 +341,23 @@ def collect_files(root: Path, config: Config) -> tuple[list[FileInfo], list[str]
                     continue
             count += 1
             if count > config.max_files:
+                files.max_files_exceeded = True
                 notes.append(f"文件数超过上限 {config.max_files}，其余文件未扫描")
-                return files, notes
-            if _looks_binary(path):
+                return files, finish_notes()
+            if suffix not in TEXT_SUFFIXES and _looks_binary(resolved_path):
                 continue
             try:
-                raw = path.read_text(encoding="utf-8", errors="replace")
+                raw = resolved_path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             lines = raw.splitlines()
             truncated = len(lines) > 20000
             if truncated:
-                lines = lines[:20000]
+                files.truncated_files.append(rel)
             files.append(
                 FileInfo(path=path, rel=rel, size=stat.st_size, suffix=suffix, lines=lines, truncated=truncated)
             )
-    if skipped_large:
-        notes.append(f"{skipped_large} 个超过体积上限的文件未扫描")
-    return files, notes
+    return files, finish_notes()
 
 
 def parseable_files(files: list[FileInfo]) -> list[FileInfo]:
