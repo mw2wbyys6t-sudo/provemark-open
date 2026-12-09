@@ -488,7 +488,7 @@ node plugin/provemark-dsh/scripts/selftest.mjs           # 无宿主的端到端
 <a name="rules"></a>
 ## 🎯 它检查什么
 
-8 个维度、118 条规则，每条都能用 `provemark explain` 展开：
+8 个维度、131 条规则，每条都能用 `provemark explain` 展开：
 
 | 🧭 维度 | 典型规则 | 举例 |
 | --- | --- | --- |

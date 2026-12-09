@@ -537,7 +537,7 @@ Visually it is a dark workbench: fixed sections on the left, a single content co
 <a name="rules"></a>
 ## 🎯 What it checks
 
-8 dimensions, 118 rules, each expandable with `provemark explain`:
+8 dimensions, 131 rules, each expandable with `provemark explain`:
 
 | 🧭 Dimension | Rules | Examples |
 | --- | --- | --- |

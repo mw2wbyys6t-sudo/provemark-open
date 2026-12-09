@@ -19,6 +19,9 @@ exclude = [
   "tests/fixtures/**",
   # 检测质量用例里刻意放了假密钥/仿冒包名，属于标注样本
   "tests/quality/**",
+  # 对抗靶材目录整体是刻意种入的假凭据/坏清单样本（SEC-003/MAN-001 的验证对象），
+  # 由 tests/adversarial/ 的矩阵测试直接调用扫描器验证，不参与本仓库门禁
+  "tests/adversarial/fixtures/**",
   # 漏洞规则测试文件本身就是一堆故意写坏的片段，不参与自身仓库评分
   "tests/test_security_scanner.py",
   # 工程规则测试文件里是刻意写出的反模式样本（无超时请求、循环 await、print 等）

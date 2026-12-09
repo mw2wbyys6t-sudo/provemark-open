@@ -35,7 +35,7 @@ jobs:
           node plugin/provemark-dsh/scripts/sync-vendor.mjs --check
           node plugin/provemark-dsh/scripts/audit-skill.mjs
       - name: Self scan (offline)
-        run: python -m provemark scan . --offline --fail-on high
+        run: python -m provemark scan . --offline --fail-on high --config .provemark.toml
 
   fixtures:
     runs-on: ubuntu-latest
@@ -78,7 +78,7 @@ jobs:
       - name: Install
         run: pip install .
       - name: Scan
-        run: provemark scan --offline --fail-on high --min-confidence 0.5 --format sarif -o provemark.sarif
+        run: provemark scan --offline --fail-on high --min-confidence 0.5 --format sarif -o provemark.sarif --config .provemark.toml
       - name: Upload SARIF
         if: always()
         continue-on-error: true

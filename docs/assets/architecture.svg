@@ -17,7 +17,7 @@
     <text x="430" y="166">③ 原生工具：provemark_guard / provemark_scan</text>
     <text x="430" y="189">④ 后台扫描：改动后 8s 去抖复扫 + 风险通知</text>
     <text x="790" y="166">⑤ 基线棘轮：新增 high/critical 直接阻断</text>
-    <text x="790" y="189">⑥ 技能：11 本领域手册 + 118 条规则解释</text>
+    <text x="790" y="189">⑥ 技能：11 本领域手册 + 131 条规则解释</text>
   </g>
   <path d="M 620 210 L 620 238" stroke="#6366f1" stroke-width="2" marker-end="url(#arrow)"/>
 
@@ -53,7 +53,7 @@
     <rect x="724" y="332" width="52" height="28" rx="8" fill="#f1f5f9"/><text x="750" y="351" text-anchor="middle">supply</text>
   </g>
   <text x="436" y="392" font-size="12.5" fill="#64748b">+ fossa（SBOM 对齐）</text>
-  <text x="436" y="424" font-size="13.5" fill="#0f172a" font-weight="600">118 条规则 · 8 个维度</text>
+  <text x="436" y="424" font-size="13.5" fill="#0f172a" font-weight="600">131 条规则 · 8 个维度</text>
   <text x="436" y="450" font-size="12.5" fill="#475569">代码安全 18 条带 CWE/OWASP 映射</text>
   <text x="436" y="472" font-size="12.5" fill="#475569">AI 工程 25 条（超时/N+1/复杂度）</text>
   <text x="436" y="500" font-size="12.5" fill="#475569">注释/文档字符串不算命中</text>

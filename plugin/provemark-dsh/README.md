@@ -5,7 +5,7 @@
 - 扫描器随包分发（`python/provemark`），**不需要 `pip install`**，零第三方运行时依赖；
 - **默认联网**：后台扫描会查 OSV.dev（依赖漏洞）与 deps.dev（依赖许可证），只发包名与版本，不传源码；
   断网时自动降级为「未验证」并在结论里明说，不会假装没有漏洞；
-- 118 条规则 / 8 个维度 / 19 个生态；报告支持 table / JSON / Markdown / SARIF / 单文件 HTML。
+- 131 条规则 / 8 个维度 / 19 个生态；报告支持 table / JSON / Markdown / SARIF / 单文件 HTML。
 
 ## 真实效果（在真实仓库上实测）
 
@@ -128,7 +128,7 @@ node bin\provemark.mjs --pm-info   # 用了哪个 Python、扫描器在不在
 `selftest.mjs` 用假的 `defineTool` 模块（`PROVEMARK_DSH_TOOLS_MODULE`）在没有宿主的情况下跑通整条链路，所以改了插件逻辑可以先在这里回归，不必拿宿主当测试环境。
 
 `audit-skill.mjs` 是**知识的防漂移检查**：技能的 19 份文档里引用了 197 处规则 ID、55 条命令、88 个参数、12 个工具参数，
-以及「118 条规则 / 8 个维度 / 19 个生态 / 11 本手册」这些数字——它把每一条对着 `rules/catalog.py`、`cli.py`、
+以及「131 条规则 / 8 个维度 / 19 个生态 / 11 本手册」这些数字——它把每一条对着 `rules/catalog.py`、`cli.py`、
 `lib/index.js` 核对一遍（有 Python 时以运行时为准，没有则跳过规则类检查并明说）。CI 与 `release.mjs` 都跑它，
 引用一个不存在的规则或写错参数名会直接失败。
 
